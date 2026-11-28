@@ -1848,7 +1848,7 @@ def _discard_cut_result(keep: set[int], keep_volumes: set[int]) -> None:
 
 #: More suspected contacts than this are not checked pair by pair: the
 #: face-by-face cut, which glues them all, is cheaper then.
-AUTO_CUT_MAX_CONTACT_PAIRS = 24
+AUTO_CUT_MAX_CONTACT_PAIRS = 8
 
 
 def _touches_without_sharing(faces: list[int], hair: float) -> bool:
@@ -2080,12 +2080,19 @@ def _curve_samples(curve: int, count: int = 9) -> np.ndarray:
     return np.asarray(gmsh.model.getValue(1, curve, params.tolist()), dtype=float).reshape(-1, 3)
 
 
-def _curve_polyline(curves: Iterable[int], count: int = 64) -> tuple[np.ndarray, np.ndarray]:
-    """Segments joining ``count`` evaluated points along each curve, ends
-    included (``occ_face_index``'s point-to-segment distances apply)."""
+def _curve_polyline(curves: Iterable[int], spacing: float) -> tuple[np.ndarray, np.ndarray]:
+    """Segments joining evaluated points along each curve, ends included,
+    at most ``spacing`` of curve length apart (so a segment strays from its
+    arc by far less than ``spacing`` unless the curve bends tighter than
+    that); ``occ_face_index``'s point-to-segment distances apply."""
     starts, ends = [], []
     for curve in curves:
         lo, hi = gmsh.model.getParametrizationBounds(1, curve)
+        try:
+            length = float(gmsh.model.occ.getMass(1, curve))
+        except Exception:
+            length = math.inf
+        count = int(min(max(64, math.ceil(length / spacing) + 1), 4096)) if math.isfinite(length) else 4096
         params = np.linspace(float(lo[0]), float(hi[0]), count)
         xyz = np.asarray(gmsh.model.getValue(1, curve, params.tolist()), dtype=float).reshape(-1, 3)
         starts.append(xyz[:-1])
@@ -2148,7 +2155,7 @@ def _cut_as_one_shell(
     span = max(hi[k] - lo[k] for k in range(3))
     noise = 1.0e-9 * span
     try:
-        free_before = _curve_polyline(_free_curves(surfaces))
+        free_before = _curve_polyline(_free_curves(surfaces), tolerance)
     except Exception:
         return None
     convert: list[int] = []

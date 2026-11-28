@@ -1322,3 +1322,29 @@ def test_a_near_contact_occ_would_not_glue_keeps_the_shell_cut():
     assert results[True][1:3] == results[False][1:3]
     assert (results[True][3], results[False][3]) == ("shell", "faces")
     assert glued and not any(glued)  # suspected, put to OCC, not glued
+
+
+def test_a_long_curved_free_edge_is_not_taken_for_a_crack():
+    """The seal check compares each free curve of the cut with the curves
+    that were free before. A long wavy free edge must be followed closely
+    enough that a piece of it lies within tolerance of it: 64 chords of
+    this one (about 260 mm, waves 10 mm long) stray by millimetres, and
+    made the shell cut fall back."""
+    results = {}
+    for shell in (False, True):
+        with _session():
+            occ = gmsh.model.occ
+            xs = np.linspace(-50.0, 50.0, 201)
+            wave = [occ.addPoint(float(x), 10.0 + 3.0 * math.cos(2.0 * math.pi * x / 10.0), 0.0) for x in xs]
+            top = occ.addBSpline(wave)
+            corners = [occ.addPoint(50.0, 0.0, 0.0), occ.addPoint(-50.0, 0.0, 0.0)]
+            loop = occ.addCurveLoop([top, occ.addLine(wave[-1], corners[0]),
+                                     occ.addLine(corners[0], corners[1]), occ.addLine(corners[1], wave[0])])
+            occ.addPlaneSurface([loop])
+            occ.synchronize()
+            result = auto_cut_occ_geometry(_one_role(), planes=("x0",), shell_cut=shell)
+            results[shell] = (_group_geometry(result), _topology(), _curve_adjacency(),
+                              result.report["cut"]["route"])
+    _close_geometry(results[False][0], results[True][0])
+    assert results[True][1:3] == results[False][1:3]
+    assert (results[True][3], results[False][3]) == ("shell", "faces")
