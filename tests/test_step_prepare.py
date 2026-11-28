@@ -754,7 +754,7 @@ def test_periodic_cylinder_cut_preserves_each_parent_and_has_no_leaks(planes):
             for tag in surfaces
         ]
 
-        result = auto_cut_occ_geometry(groups, planes=planes)
+        result = auto_cut_occ_geometry(groups, planes=planes, shell_cut=True)
 
         assert result.planes == planes
         # The solid cut loses the wall; cut as one shell, the wall alone is

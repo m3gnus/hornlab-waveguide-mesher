@@ -2501,7 +2501,7 @@ def auto_cut_occ_geometry(
     fast_check: bool = True,
     feature_check: bool = True,
     solid_cut: bool = True,
-    shell_cut: bool = True,
+    shell_cut: bool = False,
 ) -> OccAutoCutResult:
     """Mirror-test explicit caller groups and open-cut all accepted planes.
 
@@ -2525,13 +2525,14 @@ def auto_cut_occ_geometry(
     ``solid_cut`` (with ``fast_check``) cuts a model of solids as its solids
     -- the same faces, but renumbered, so the mesh is not byte-identical to
     the face-by-face cut's; ``False`` keeps the face-by-face cut.
-    ``shell_cut`` (with ``fast_check``) cuts what is not cut as solids (open
+    ``shell_cut=True`` (with ``fast_check``) cuts what is not cut as solids (open
     shells, a solid cut that fails) as one shell, in one boolean whose only
     argument wraps all faces; a face that split loses (a periodic face) is
     converted to B-splines alone and glued back. The same kept faces as the
     face-by-face cut, renumbered (and that face as a B-spline, as the
-    face-by-face cut's retry makes it), so not byte-identical; ``False``
-    keeps the face-by-face cut there. Faces that touch without shared
+    face-by-face cut's retry makes it), so not byte-identical; the default
+    ``False`` keeps the face-by-face cut there, so a caller that does not ask
+    builds what it built before. Faces that touch without shared
     topology always take the face-by-face cut, which glues them.
 
     ``fast_check`` (the default on the general CAD path) decides most mirror

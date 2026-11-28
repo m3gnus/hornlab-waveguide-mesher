@@ -381,13 +381,16 @@ def test_a_solid_is_cut_as_a_solid_into_the_same_open_faces(model, planes):
     assert results[False][3] is None
 
 
-@pytest.mark.parametrize(("shell", "route"), [(True, "shell"), (False, "faces")])
+@pytest.mark.parametrize(("shell", "route"), [(True, "shell"), (False, "faces"), (None, "faces")])
 def test_an_open_shell_is_cut_as_one_shell(shell, route):
+    """Only a caller that asks gets the one-shell cut: the default builds
+    what it built before (a pin of this mesher alone changes no mesh)."""
     with _session():
         gmsh.model.occ.addRectangle(-40, -30, 20, 80, 60)
         gmsh.model.occ.addRectangle(-40, -30, -20, 80, 60)
         gmsh.model.occ.synchronize()
-        result = auto_cut_occ_geometry(_one_role(), planes=("x0",), shell_cut=shell)
+        options = {} if shell is None else {"shell_cut": shell}
+        result = auto_cut_occ_geometry(_one_role(), planes=("x0",), **options)
         assert result.planes == ("x0",)
         assert result.report["cut"]["route"] == route
 
@@ -414,7 +417,8 @@ def test_a_solid_cut_that_cannot_be_proven_falls_back_to_the_face_cut(monkeypatc
     monkeypatch.setattr(step_prepare, "_attribute_cut_faces", unproven)
     with _session():
         _build("two-bores")
-        result = auto_cut_occ_geometry(_one_role(), planes=("x0", "y0"), feature_check=False)
+        result = auto_cut_occ_geometry(_one_role(), planes=("x0", "y0"), feature_check=False,
+                                       shell_cut=True)
         assert result.report["cut"]["route"] == "solids, then shell, then faces"
         assert _group_geometry(result) == expected_geometry
         assert _topology() == expected_topology
@@ -1245,7 +1249,7 @@ def test_a_failure_inside_the_shell_cut_leaves_the_face_cut_as_before(monkeypatc
         if name == "convertToNURBS":
             monkeypatch.setattr(step_prepare, "_uncovered_cut_parents", lose_one_first)
         monkeypatch.setattr(gmsh.model.occ, name, failing)
-        result = auto_cut_occ_geometry(groups, planes=("x0",))
+        result = auto_cut_occ_geometry(groups, planes=("x0",), shell_cut=True)
         monkeypatch.undo()
         assert count["n"] >= call
         assert result.report["cut"]["route"] == "shell, then faces"
@@ -1277,7 +1281,7 @@ def test_a_shell_cut_that_opens_a_curve_falls_back_to_the_face_cut(monkeypatch):
 
     monkeypatch.setattr(step_prepare, "_free_curves", one_more_crack)
     with _session():
-        result = auto_cut_occ_geometry(_open_shell(), planes=("x0",))
+        result = auto_cut_occ_geometry(_open_shell(), planes=("x0",), shell_cut=True)
         assert len(calls) >= 2
         assert result.report["cut"]["route"] == "shell, then faces"
         assert (_group_geometry(result), _topology(), _curve_adjacency()) == expected
