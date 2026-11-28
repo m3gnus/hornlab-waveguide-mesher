@@ -42,11 +42,25 @@ def _limit_cpus(count: int) -> int | None:
         return len(os.sched_getaffinity(0))
     if sys.platform == "win32":
         import ctypes
+        from ctypes import wintypes
 
-        mask = (1 << count) - 1
-        handle = ctypes.windll.kernel32.GetCurrentProcess()
-        if ctypes.windll.kernel32.SetProcessAffinityMask(handle, mask):
-            return count
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.GetProcessAffinityMask.argtypes = [
+            wintypes.HANDLE, ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t)]
+        kernel32.GetProcessAffinityMask.restype = wintypes.BOOL
+        kernel32.SetProcessAffinityMask.argtypes = [wintypes.HANDLE, ctypes.c_size_t]
+        kernel32.SetProcessAffinityMask.restype = wintypes.BOOL
+        handle = kernel32.GetCurrentProcess()
+        process_mask, system_mask = ctypes.c_size_t(), ctypes.c_size_t()
+        if not kernel32.GetProcessAffinityMask(handle, ctypes.byref(process_mask), ctypes.byref(system_mask)):
+            return None
+        # The first ``count`` CPUs this process may use, as on Linux.
+        bits = [bit for bit in range(8 * ctypes.sizeof(ctypes.c_size_t)) if process_mask.value >> bit & 1]
+        chosen = bits[:count]
+        mask = sum(1 << bit for bit in chosen)
+        if mask and kernel32.SetProcessAffinityMask(handle, mask):
+            return len(chosen)
         return None
     return None  # macOS has no CPU affinity
 
@@ -175,14 +189,30 @@ def _run_one(source: str, build: Any, variant: str, planes: tuple[str, ...], she
         gmsh.finalize()
 
 
+def _expand(items: list[str]) -> list[str]:
+    """STEP paths, with ``@file`` expanded to the paths it lists."""
+    steps: list[str] = []
+    for item in items:
+        if item.startswith("@"):
+            steps += [line.strip() for line in Path(item[1:]).read_text(encoding="utf-8").splitlines()
+                      if line.strip()]
+        else:
+            steps.append(item)
+    return steps
+
+
 def _worker(args: argparse.Namespace) -> int:
     applied = _limit_cpus(args.cpus)
+    if args.cpus > 0 and applied is None:
+        # A setting named for a CPU limit must run under it, or not at all.
+        print(f"cannot limit this process to {args.cpus} CPUs here", file=sys.stderr)
+        return 3
     planes = tuple(p for p in args.planes.split(",") if p)
     models: list[tuple[str, str, Any]] = []
     if args.synthetic:
         models += [(f"synthetic:{name}", name, build) for name, build in _synthetic_models().items()]
     seen = set()
-    for step in args.steps:
+    for step in _expand(args.steps):
         key = f"step:{hashlib.sha256(Path(step).read_bytes()).hexdigest()[:12]}"
         if key not in seen:  # the same file listed twice runs once
             seen.add(key)
@@ -223,9 +253,19 @@ def _environment() -> dict[str, Any]:
             info["gmsh_build"] = gmsh.option.getString("General.BuildOptions")
         finally:
             gmsh.finalize()
+        import importlib.metadata
+
         import hornlab_mesher
 
-        info["hornlab_mesher"] = getattr(hornlab_mesher, "__version__", "?")
+        try:
+            info["hornlab_mesher"] = importlib.metadata.version("hornlab-waveguide-mesher")
+        except importlib.metadata.PackageNotFoundError:
+            info["hornlab_mesher"] = "not installed"
+        source = Path(hornlab_mesher.__file__).resolve().parent
+        commit = subprocess.run(["git", "-C", str(source), "rev-parse", "HEAD"], capture_output=True,
+                                text=True, check=False)
+        if commit.returncode == 0:
+            info["hornlab_mesher_commit"] = commit.stdout.strip()
     except Exception as exc:
         info["environment_error"] = str(exc)
     return info
@@ -246,31 +286,47 @@ def _settings(threads: list[int], cpus: list[int], repeats: int) -> list[dict[st
 
 
 def compare(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Every row against the first serial run of the same model/variant/shell setting."""
+    """Every row against the first serial run of the same model/variant/shell
+    setting. A run that raised is an error, never a match; a refused cut
+    matches only a refusal and compares no geometry; a setting that lacks a
+    run the reference has is missing."""
     reference: dict[tuple, dict[str, Any]] = {}
     for row in rows:
         if row["setting"] == "serial-r0":
             reference[(row["model"], row["variant"], row["shell"])] = row
-    compared = identical = 0
+    compared = identical = geometry = parallel = 0
+    errors = [{"model": r["model"], "setting": r["setting"], "error": r["error"]} for r in rows if "error" in r]
     mismatches = []
     speed: dict[str, list[float]] = {}
+    seen: dict[str, set[tuple]] = {}
     for row in rows:
         key = (row["model"], row["variant"], row["shell"])
+        seen.setdefault(row["setting"], set()).add(key)
         ref = reference.get(key)
-        if ref is None or row is ref:
+        if ref is None:
+            mismatches.append({"model": row["model"], "variant": row["variant"], "shell": row["shell"],
+                               "setting": row["setting"], "fields": ["no serial reference"]})
+            continue
+        if row is ref or "error" in row or "error" in ref:
             continue
         compared += 1
+        parallel += bool(row.get("parallel"))
         fields = [f for f in COMPARED if row.get(f) != ref.get(f)]
         if fields:
             mismatches.append({"model": row["model"], "variant": row["variant"], "shell": row["shell"],
                                "setting": row["setting"], "fields": fields})
         else:
             identical += 1
+            geometry += "mesh" in row
         if "t_cut" in row and "t_cut" in ref and ref["t_cut"] > 0:
             speed.setdefault(row["setting"].rsplit("-r", 1)[0], []).append(row["t_cut"] / ref["t_cut"])
+    missing = {setting: len(set(reference) - keys) for setting, keys in seen.items() if set(reference) - keys}
     ratio = {k: sorted(v)[len(v) // 2] for k, v in speed.items()}
-    return {"compared": compared, "identical": identical, "mismatches": mismatches,
-            "median_cut_time_ratio_vs_serial": ratio, "references": len(reference)}
+    return {"compared": compared, "identical": identical, "geometry_compared": geometry,
+            "parallel_compared": parallel, "errors": errors, "missing": missing,
+            "refused_references": sum("refused" in r for r in reference.values()),
+            "mismatches": mismatches, "median_cut_time_ratio_vs_serial": ratio,
+            "references": len(reference)}
 
 
 def _driver(args: argparse.Namespace) -> int:
@@ -279,13 +335,7 @@ def _driver(args: argparse.Namespace) -> int:
     rows_path = out.with_suffix(".rows.jsonl")
     if rows_path.exists():
         rows_path.unlink()
-    steps: list[str] = []
-    for item in args.steps:
-        if item.startswith("@"):
-            steps += [line.strip() for line in Path(item[1:]).read_text(encoding="utf-8").splitlines()
-                      if line.strip()]
-        else:
-            steps.append(item)
+    steps = _expand(args.steps)
     if not steps and not args.synthetic:
         print("nothing to run: give STEP files (or @list) and/or --synthetic", file=sys.stderr)
         return 2
@@ -295,6 +345,14 @@ def _driver(args: argparse.Namespace) -> int:
         print("note: CPU limits are not supported on this platform; skipped", file=sys.stderr)
         cpus = []
     settings = _settings(threads, cpus, args.repeats)
+    if not any(setting["parallel"] for setting in settings):
+        print("nothing to qualify: no parallel setting (give --threads or --cpus and --repeats >= 1)",
+              file=sys.stderr)
+        return 2
+    # The workers read the STEP list from a file: a long corpus on the
+    # command line can pass Windows' command-line limit.
+    steps_path = out.with_suffix(".steps.txt")
+    steps_path.write_text("".join(f"{step}\n" for step in steps), encoding="utf-8")
     started = time.time()
     for setting in settings:
         command = [sys.executable, str(Path(__file__).resolve()), "--worker", "--out", str(rows_path),
@@ -306,7 +364,8 @@ def _driver(args: argparse.Namespace) -> int:
             command.append("--parallel")
         if args.synthetic:
             command.append("--synthetic")
-        command += steps
+        if steps:
+            command.append(f"@{steps_path}")
         print(f"[{time.time() - started:7.0f} s] {setting['setting']}", flush=True)
         code = subprocess.run(command, check=False).returncode
         if code:
@@ -318,11 +377,20 @@ def _driver(args: argparse.Namespace) -> int:
                "seconds": round(time.time() - started, 1)}
     serial_repeat = [m for m in summary["mismatches"] if m["setting"].startswith("serial")]
     summary["serial_repeatable"] = not serial_repeat
-    summary["qualified"] = summary["compared"] > 0 and not summary["mismatches"]
+    share = summary["geometry_compared"] / summary["compared"] if summary["compared"] else 0.0
+    summary["geometry_share"] = round(share, 3)
+    summary["qualified"] = (summary["parallel_compared"] > 0 and not summary["mismatches"]
+                            and not summary["errors"] and not summary["missing"]
+                            and share >= args.min_geometry_share)
     out.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    print(json.dumps({k: summary[k] for k in ("models", "runs", "compared", "identical", "serial_repeatable",
+    print(json.dumps({k: summary[k] for k in ("models", "runs", "compared", "identical", "geometry_compared",
+                                              "parallel_compared", "geometry_share", "serial_repeatable",
                                               "qualified", "median_cut_time_ratio_vs_serial", "seconds")},
                      indent=2))
+    for error in summary["errors"][:20]:
+        print("ERROR", json.dumps(error))
+    for setting, count in summary["missing"].items():
+        print("MISSING", setting, count)
     for mismatch in summary["mismatches"][:20]:
         print("MISMATCH", json.dumps(mismatch))
     return 0 if summary["qualified"] else 1
@@ -360,6 +428,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="the one-shell cut (shell_cut) for what is not cut as solids")
     parser.add_argument("--mesh-divisions", type=float, default=40.0,
                         help="surface mesh size = model diagonal / this")
+    parser.add_argument("--min-geometry-share", type=float, default=0.8,
+                        help="share of comparisons that must compare a cut's geometry (not a refusal)")
     parser.add_argument("--compare", nargs="+", metavar="ROWS",
                         help="compare the serial rows of runs from different machines, then exit")
     # Internal: one setting in its own process.

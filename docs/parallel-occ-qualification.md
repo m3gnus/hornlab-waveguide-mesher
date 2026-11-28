@@ -58,13 +58,22 @@ python scripts/qualify_parallel_occ.py --synthetic @corpus.txt --out results/<pl
 
 ## Reading the result
 
-The driver prints a summary and writes `<out>` (summary JSON) and `<out minus
-.json>.rows.jsonl` (every run). Exit code 0 means qualified: at least one comparison,
-and every parallel and repeated serial run identical to `serial-r0`. Exit code 1 lists
-the mismatches (`MISMATCH` lines and `mismatches` in the summary) with the fields that
-differ (`entities`, `mesh`, `route`, ...). `serial_repeatable: false` means the serial
-cut itself is not repeatable on that machine, which voids the comparison.
-`median_cut_time_ratio_vs_serial` gives the speed-up per setting (below 1 is faster).
+The driver prints a summary and writes `<out>` (summary JSON), `<out minus .json>.rows.jsonl`
+(every run) and `.steps.txt` (the STEP list the workers read). Exit code 0 means qualified, which
+needs all of:
+
+- at least one parallel run compared, and every parallel and repeated serial run identical to
+  `serial-r0` (`MISMATCH` lines list the differing fields: `entities`, `mesh`, `route`, ...);
+- no run that raised (`ERROR` lines; an unreadable STEP is an error too, so give readable files);
+- every setting ran every model of the reference (`MISSING` lines);
+- at least `--min-geometry-share` (default 0.8) of the comparisons compared a cut's geometry
+  (a refused cut matches only a refusal and compares nothing).
+
+`serial_repeatable: false` means the serial cut itself is not repeatable on that machine, which
+voids the comparison. `median_cut_time_ratio_vs_serial` gives the speed-up per setting (below 1 is
+faster). A CPU limit the platform cannot apply stops that worker (exit 3) instead of running
+unlimited under the limit's name. The summary records the gmsh build and the mesher's version and
+commit.
 
 To compare platforms with each other (not needed for qualification; serial results may
 legitimately differ between platforms):
