@@ -1813,12 +1813,19 @@ def _discard_cut_result(keep: set[int], keep_volumes: set[int]) -> None:
 
 
 def _touches_without_sharing(faces: list[int], hair: float) -> bool:
-    """Whether any of ``faces`` touch without shared topology: two vertices
-    within ``hair``, a vertex on a curve it does not bound, or a curve lying
-    on a face it does not bound (stacked unglued solids, a T-junction, a
-    coincident edge that is not shared). Cutting every face glues those in
-    one boolean; cutting only some would leave them open. ``True`` also when
-    OCC cannot answer."""
+    """Whether any of ``faces`` may touch without shared topology. Cutting
+    every face glues such contacts in one boolean; cutting only some would
+    leave them open.
+
+    Faces of separate bodies (groups of faces joined by no shared curve or
+    point) whose boxes come within ``hair`` may touch anywhere -- a fin
+    standing on a plate, a wall piercing it, stacked unglued solids -- and
+    proving they do not would cost the boolean being avoided, so that is
+    answered ``True`` outright. Within one body, whose faces cannot cross
+    one another away from their shared curves (a valid shell), it looks for
+    the contacts a sloppy shell can still have: two vertices within
+    ``hair``, a vertex on a curve or a face it does not bound, a curve lying
+    on a face it does not bound. ``True`` also when OCC cannot answer."""
     try:
         curves: dict[int, set[int]] = {}
         for face in faces:
@@ -1833,82 +1840,137 @@ def _touches_without_sharing(faces: list[int], hair: float) -> bool:
         face_boxes = {f: np.asarray(gmsh.model.getBoundingBox(2, f), dtype=float) for f in faces}
     except Exception:
         return True
-    tags = sorted(point_xyz)
-    if len(tags) > 1:
-        from scipy.spatial import cKDTree
+    if not all(np.all(np.isfinite(value)) for value in
+               [*point_xyz.values(), *curve_boxes.values(), *face_boxes.values()]):
+        return True
+    if any(np.any(box[:3] > box[3:]) for box in [*curve_boxes.values(), *face_boxes.values()]):
+        return True
+    point_faces = {point: set().union(*(curves[curve] for curve in owners))
+                   for point, owners in points.items()}
 
-        xyz = np.asarray([point_xyz[t] for t in tags])
-        if cKDTree(xyz).query_pairs(hair):
-            return True
+    # Bodies: faces joined by a shared curve or point.
+    body = {face: face for face in faces}
+
+    def root(face: int) -> int:
+        while body[face] != face:
+            body[face] = body[body[face]]
+            face = body[face]
+        return face
+
+    for owners in [*curves.values(), *point_faces.values()]:
+        first, *rest = sorted(owners)
+        for other in rest:
+            body[root(other)] = root(first)
+    body_boxes: dict[int, np.ndarray] = {}
+    for face, box in face_boxes.items():
+        key = root(face)
+        known = body_boxes.get(key)
+        body_boxes[key] = box if known is None else np.concatenate(
+            [np.minimum(known[:3], box[:3]), np.maximum(known[3:], box[3:])])
+    if len(body_boxes) > 1:
+        listed = list(body_boxes.values())
+        for i, a in enumerate(listed):
+            for b in listed[i + 1:]:
+                if np.all(a[:3] <= b[3:] + hair) and np.all(b[:3] <= a[3:] + hair):
+                    return True
 
     def near(box: np.ndarray, xyz: np.ndarray) -> bool:
         return bool(np.all(xyz >= box[:3] - hair) and np.all(xyz <= box[3:] + hair))
 
-    for point, xyz in point_xyz.items():
-        for curve, box in curve_boxes.items():
-            if curve in points[point] or not near(box, xyz):
-                continue
-            try:
-                closest, _t = gmsh.model.getClosestPoint(1, curve, xyz.tolist())
-            except Exception:
+    def on(dim: int, tag: int, xyz: np.ndarray) -> bool:
+        """Whether OCC puts ``xyz`` within ``hair`` of the entity (``True``
+        when it cannot say)."""
+        try:
+            closest, parametric = gmsh.model.getClosestPoint(dim, tag, xyz.ravel().tolist())
+        except Exception:
+            return True
+        closest = np.asarray(closest, dtype=float).reshape(-1, 3)
+        parametric = np.asarray(parametric, dtype=float).reshape(len(closest), -1)
+        for k, point in enumerate(np.asarray(xyz, dtype=float).reshape(-1, 3)):
+            gap = float(np.linalg.norm(closest[k] - point))
+            if not np.isfinite(gap):
                 return True
-            if float(np.linalg.norm(np.asarray(closest, dtype=float) - xyz)) <= hair:
+            if gap <= hair and (dim != 2 or _parametric_point_on_face(tag, parametric[k])):
                 return True
-    for curve, owners in curves.items():
+        return False
+
+    tags = sorted(point_xyz)
+    if len(tags) > 1:
+        try:
+            from scipy.spatial import cKDTree
+
+            if cKDTree(np.asarray([point_xyz[t] for t in tags])).query_pairs(hair):
+                return True
+        except Exception:
+            return True
+    samples: dict[int, np.ndarray] = {}
+    for curve in curves:
         try:
             lo, hi = gmsh.model.getParametrizationBounds(1, curve)
             params = float(lo[0]) + np.array([0.25, 0.5, 0.75]) * (float(hi[0]) - float(lo[0]))
-            samples = np.asarray(gmsh.model.getValue(1, curve, params.tolist()), dtype=float).reshape(-1, 3)
+            samples[curve] = np.asarray(gmsh.model.getValue(1, curve, params.tolist()),
+                                        dtype=float).reshape(-1, 3)
         except Exception:
             return True
-        for face, box in face_boxes.items():
-            if face in owners or not any(near(box, q) for q in samples):
-                continue
-            try:
-                closest, parametric = gmsh.model.getClosestPoint(2, face, samples.ravel().tolist())
-            except Exception:
-                return True
-            closest = np.asarray(closest, dtype=float).reshape(-1, 3)
-            uv = np.asarray(parametric, dtype=float).reshape(-1, 2)
-            for k in range(len(samples)):
-                if (float(np.linalg.norm(closest[k] - samples[k])) <= hair
-                        and _parametric_point_on_face(face, uv[k])):
-                    return True
+        if not np.all(np.isfinite(samples[curve])):
+            return True
+    # One OCC projection per entity, of every probe near it.
+    for curve, box in curve_boxes.items():
+        probes = [xyz for point, xyz in point_xyz.items()
+                  if curve not in points[point] and near(box, xyz)]
+        if probes and on(1, curve, np.asarray(probes)):
+            return True
+    for face, box in face_boxes.items():
+        probes = [xyz for point, xyz in point_xyz.items()
+                  if face not in point_faces[point] and near(box, xyz)]
+        probes += [q for curve, owners in curves.items() if face not in owners
+                   for q in samples[curve] if near(box, q)]
+        if probes and on(2, face, np.asarray(probes)):
+            return True
     return False
 
 
-def _crossing_cut_intact(seams: Mapping[int, set[int]], inside: set[int],
-                         remaining: list[int], temporary: Iterable[int],
-                         axes: list[int], tolerance: float) -> bool:
+def _loose_entities() -> tuple[set[int], set[int]]:
+    """The curves and points that bound no face of the model."""
+    faces = gmsh.model.getEntities(2)
+    used_curves = {abs(tag) for _d, tag in gmsh.model.getBoundary(
+        faces, combined=False, oriented=False, recursive=False)}
+    used_points = {abs(tag) for _d, tag in gmsh.model.getBoundary(
+        faces, combined=False, oriented=False, recursive=True)}
+    return ({tag for _d, tag in gmsh.model.getEntities(1)} - used_curves,
+            {tag for _d, tag in gmsh.model.getEntities(0)} - used_points)
+
+
+def _crossing_cut_intact(seams: Mapping[int, tuple[set[int], set[int]]],
+                         mapping: Mapping[int, list[int]], remaining: list[int],
+                         axes: list[int], tolerance: float,
+                         loose_before: tuple[set[int], set[int]]) -> bool:
     """After a crossing-faces cut: every curve an untouched face shared with
-    a face being cut still bounds that untouched face, and a cut piece too
-    unless it lies in a cut plane, within ``tolerance`` (the piece beyond it
-    was dropped: that curve is now the rim);
-    and no curve or point is left that no kept or temporary face uses."""
-    kept = set(remaining) | inside
+    a face being cut (``seams``: curve -> (untouched faces, faces cut))
+    still bounds that untouched face, and a cut piece too -- unless every
+    face cut along it was dropped and it lies in a cut plane, within
+    ``tolerance`` (the piece beyond it was dropped: that curve is now the
+    rim); and the cut left no curve or point that bounds no face."""
     try:
         curves = {tag for _d, tag in gmsh.model.getEntities(1)}
-        for curve, faces in seams.items():
+        for curve, (untouched, cut) in seams.items():
             if curve not in curves:
                 return False
             adjacent = set(gmsh.model.getAdjacencies(1, curve)[0])
-            if not faces <= adjacent:
+            if not untouched <= adjacent:
                 return False
             if not adjacent & set(remaining):
+                if any(mapping.get(parent) for parent in cut):
+                    return False
                 lo, hi = gmsh.model.getParametrizationBounds(1, curve)
                 params = np.linspace(float(lo[0]), float(hi[0]), 9)
                 xyz = np.asarray(gmsh.model.getValue(1, curve, params.tolist()), dtype=float).reshape(-1, 3)
                 if not any(np.all(np.abs(xyz[:, axis]) <= tolerance) for axis in axes):
                     return False
-        owners = [(2, tag) for tag in sorted(kept | set(temporary))]
-        used_curves = {abs(tag) for _d, tag in gmsh.model.getBoundary(
-            owners, combined=False, oriented=False, recursive=False)}
-        used_points = {abs(tag) for _d, tag in gmsh.model.getBoundary(
-            owners, combined=False, oriented=False, recursive=True)}
+        loose_curves, loose_points = _loose_entities()
     except Exception:
         return False
-    return (curves <= used_curves
-            and {tag for _d, tag in gmsh.model.getEntities(0)} <= used_points)
+    return loose_curves <= loose_before[0] and loose_points <= loose_before[1]
 
 
 def _cut_occ_geometry_to_positive_side(
@@ -1957,21 +2019,8 @@ def _cut_occ_geometry_to_positive_side(
         outside = {tag for tag in surfaces if any(boxes[tag][axis + 3] < 0 for axis in axes)}
         inside = {tag for tag in surfaces if all(boxes[tag][axis] > 0 for axis in axes)}
         cut_parents = [tag for tag in surfaces if tag not in inside and tag not in outside]
-    seams: dict[int, set[int]] = {}
-    if crossing_only:
-        # Faces that touch without shared topology need the one boolean that
-        # glues them: then every face is cut.
-        hair = max(1.0e-3 * tolerance, 1.0e-12)
-        if _touches_without_sharing(sorted(inside | set(cut_parents)), hair):
-            crossing_only = False
-            inside, outside, cut_parents = set(), set(), surfaces
-        else:
-            # The curves an untouched face shares with a face being cut must
-            # still be shared afterwards; else the cut falls back to every face.
-            for face in inside:
-                for _d, curve in gmsh.model.getBoundary([(2, face)], combined=False, oriented=False):
-                    if any(other in cut_parents for other in gmsh.model.getAdjacencies(1, abs(curve))[0]):
-                        seams.setdefault(abs(curve), set()).add(face)
+    seams: dict[int, tuple[set[int], set[int]]] = {}
+    loose_before: tuple[set[int], set[int]] = (set(), set())
     span = max(bbox[3] - bbox[0], bbox[4] - bbox[1], bbox[5] - bbox[2])
     pad = AUTO_CUT_BOX_PAD_REL * span + 1.0
     lo = [bbox[0] - pad, bbox[1] - pad, bbox[2] - pad]
@@ -2014,6 +2063,28 @@ def _cut_occ_geometry_to_positive_side(
                 route = "solids, then faces"
                 gmsh.model.occ.remove(volumes, recursive=False)
                 gmsh.model.occ.synchronize()
+        if solid_result is None and crossing_only:
+            # Faces that touch without shared topology need the one boolean
+            # that glues them: then every face is cut.
+            hair = max(1.0e-3 * tolerance, 1.0e-12)
+            if _touches_without_sharing(sorted(inside | set(cut_parents)), hair):
+                crossing_only = False
+                inside, outside, cut_parents = set(), set(), surfaces
+                cut_surfaces = cut_parents
+            else:
+                # The curves an untouched face shares with a face being cut
+                # must still be shared afterwards; else the cut falls back to
+                # every face. Loose curves and points the model already had
+                # are no sign of a broken cut.
+                crossing = set(cut_parents)
+                for face in inside:
+                    for _d, curve in gmsh.model.getBoundary([(2, face)], combined=False, oriented=False):
+                        cut = crossing & set(gmsh.model.getAdjacencies(1, abs(curve))[0])
+                        if cut:
+                            untouched, along = seams.setdefault(abs(curve), (set(), set()))
+                            untouched.add(face)
+                            along |= cut
+                loose_before = _loose_entities()
         if solid_result is None:
             if triangle_model is None:
                 for surface in surfaces:
@@ -2067,15 +2138,26 @@ def _cut_occ_geometry_to_positive_side(
                 if outside:
                     gmsh.model.occ.remove([(2, tag) for tag in sorted(outside)], recursive=True)
                     gmsh.model.occ.synchronize()
-                if not _crossing_cut_intact(seams, inside, remaining,
-                                            [*copies.values(), *snapshot], axes, tolerance):
+                if not _crossing_cut_intact(seams, mapping, remaining, axes, tolerance, loose_before):
                     # Fall back to cutting every face, as one boolean, from
                     # the snapshot (a copy of the whole model's faces that
-                    # keeps their shared curves).
+                    # keeps their shared curves), on a model that holds
+                    # nothing else: no face, curve or point the crossing cut
+                    # left behind.
                     present = {tag for _d, tag in gmsh.model.getEntities(2)}
                     gmsh.model.occ.remove(
                         [(2, tag) for tag in sorted((set(remaining) | inside | outside) & present)],
                         recursive=True)
+                    gmsh.model.occ.synchronize()
+                    loose_curves, loose_points = _loose_entities()
+                    leftovers = ([(1, tag) for tag in sorted(loose_curves - loose_before[0])]
+                                 + [(0, tag) for tag in sorted(loose_points - loose_before[1])])
+                    if leftovers:
+                        gmsh.model.occ.remove(leftovers, recursive=True)
+                        gmsh.model.occ.synchronize()
+                    loose_curves, loose_points = _loose_entities()
+                    if not (loose_curves <= loose_before[0] and loose_points <= loose_before[1]):
+                        raise RuntimeError("OCC could not remove what the crossing-faces cut left")
                     crossing_only = False
                     inside, outside, cut_parents = set(), set(), surfaces
                     retry_copies, snapshot = snapshot, []
@@ -2123,13 +2205,7 @@ def _cut_occ_geometry_to_positive_side(
             actual = {tag for _dim, tag in gmsh.model.getEntities(2)}
             if actual != expected:
                 raise RuntimeError("OCC could not remove the discarded triangle faces")
-            faces = [(2, tag) for tag in sorted(actual)]
-            used_curves = {tag for _d, tag in gmsh.model.getBoundary(
-                faces, combined=False, oriented=False, recursive=False)}
-            used_points = {tag for _d, tag in gmsh.model.getBoundary(
-                faces, combined=False, oriented=False, recursive=True)}
-            if ({tag for _d, tag in gmsh.model.getEntities(1)} != used_curves
-                    or {tag for _d, tag in gmsh.model.getEntities(0)} != used_points):
+            if _loose_entities() != (set(), set()):
                 raise TriangleCutRefused("triangle cut left stray curves or points")
             remaining = sorted(actual)
             mapping = {surface: ([surface] if surface in inside else mapping.get(surface, []))

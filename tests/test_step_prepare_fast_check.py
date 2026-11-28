@@ -1090,6 +1090,31 @@ def _coincident_edge():
     _rect([(-0.02, 0, 0), (0.02, 0, 0), (0.02, 10, 0), (-0.02, 10, 0)])
 
 
+def _fin_on_plate():
+    """A fin crossing the plane stands on a kept-side plate: its bottom edge
+    lies in the plate's interior (no vertex on a vertex, a curve or a face
+    of the other, and the old three-sample curve probe misses it)."""
+    _rect([(8, 0, 0), (20, 0, 0), (20, 10, 0), (8, 10, 0)])
+    _rect([(-20, 0, 0), (-8, 0, 0), (-8, 10, 0), (-20, 10, 0)])
+    _rect([(-10, 4, 0), (10, 4, 0), (10, 4, 6), (-10, 4, 6)])
+
+
+def _fin_across_plate_edge():
+    """As above, but the plate is short: the fin's corner is beyond it and
+    its bottom edge crosses the plate's edge (a transverse contact)."""
+    _rect([(6, 0, 0), (9, 0, 0), (9, 10, 0), (6, 10, 0)])
+    _rect([(-9, 0, 0), (-6, 0, 0), (-6, 10, 0), (-9, 10, 0)])
+    _rect([(-10, 4, 0), (10, 4, 0), (10, 4, 6), (-10, 4, 6)])
+
+
+def _wall_through_plate():
+    """A kept-side wall pierces a kept-side plate: their interiors cross,
+    no boundary of either touches the other's boundary."""
+    _rect([(-20, 0, 0), (20, 0, 0), (20, 10, 0), (-20, 10, 0)])
+    _rect([(12, 2, -2), (14, 2, -2), (14, 2, 4), (12, 2, 4)])
+    _rect([(-14, 2, -2), (-12, 2, -2), (-12, 2, 4), (-14, 2, 4)])
+
+
 def _curve_adjacency():
     import collections
 
@@ -1097,8 +1122,10 @@ def _curve_adjacency():
         len(gmsh.model.getAdjacencies(1, c)[0]) for _d, c in gmsh.model.getEntities(1)).items())
 
 
-@pytest.mark.parametrize("build", [_touching_boxes, _t_junction, _coincident_edge],
-                         ids=["touching-boxes", "t-junction", "coincident-edge"])
+@pytest.mark.parametrize("build", [_touching_boxes, _t_junction, _coincident_edge, _fin_on_plate,
+                                   _fin_across_plate_edge, _wall_through_plate],
+                         ids=["touching-boxes", "t-junction", "coincident-edge", "fin-on-plate",
+                              "fin-across-plate-edge", "wall-through-plate"])
 def test_faces_touching_without_shared_topology_are_cut_together(build):
     """Where faces touch without sharing a curve (unglued stacked boxes, a
     wall on a plate, a coincident edge that is not shared), only the one
@@ -1129,6 +1156,101 @@ def test_a_broken_seam_falls_back_to_cutting_every_face(monkeypatch):
             result = auto_cut_occ_geometry(_open_shell(), planes=("x0",), crossing_faces_only=crossing)
             results[crossing] = (result.planes, _group_geometry(result), _topology(), _curve_adjacency(),
                                  _free_edges_off_planes(result.planes), result.report["cut"]["route"])
+    assert results[True] == results[False]
+    assert results[True][-1] == "faces"
+
+
+def _stray_entities():
+    faces = gmsh.model.getEntities(2)
+    curves = {abs(t) for _d, t in gmsh.model.getBoundary(faces, combined=False, oriented=False)}
+    points = {abs(t) for _d, t in gmsh.model.getBoundary(faces, combined=False, oriented=False,
+                                                          recursive=True)}
+    return ({t for _d, t in gmsh.model.getEntities(1)} - curves,
+            {t for _d, t in gmsh.model.getEntities(0)} - points)
+
+
+@pytest.mark.parametrize("stray", ["point", "curve"])
+def test_the_fallback_removes_what_the_crossing_cut_left_loose(monkeypatch, stray):
+    """When the crossing-faces cut leaves a loose curve or point (bounding no
+    face) and falls back to cutting every face, that leftover goes too: the
+    fallback starts from the same model the plain face cut starts from."""
+    real = gmsh.model.occ.intersect
+    injected = []
+
+    def leave_a_stray(objects, tools, **kwargs):
+        result = real(objects, tools, **kwargs)
+        if inject and not injected:
+            occ = gmsh.model.occ
+            if stray == "point":
+                injected.append(occ.addPoint(3.0, 2.0, 1.0))
+            else:
+                injected.append(occ.addLine(occ.addPoint(3.0, 2.0, 1.0), occ.addPoint(4.0, 2.0, 1.0)))
+        return result
+
+    monkeypatch.setattr(gmsh.model.occ, "intersect", leave_a_stray)
+    results = {}
+    for crossing in (False, True):
+        inject = crossing
+        injected.clear()
+        with _session():
+            result = auto_cut_occ_geometry(_open_shell(), planes=("x0",), crossing_faces_only=crossing)
+            results[crossing] = (result.planes, _group_geometry(result), _topology(), _curve_adjacency(),
+                                 _stray_entities(), result.report["cut"]["route"])
+    assert injected
+    assert results[True] == results[False]
+    assert results[True][4] == (set(), set())
+    assert results[True][-1] == "faces"
+
+
+def test_a_broken_seam_near_the_plane_is_not_taken_for_the_rim(monkeypatch):
+    """A curve shared by a kept-side face and a crossing face lies within
+    tolerance of the plane. If the cut gives the crossing face's kept piece
+    a new curve there (an open slit), the old curve is not the rim -- the
+    crossing face survived -- so the cut falls back to every face."""
+    from hornlab_mesher.symmetry import TOLERANCES
+
+    span = 40.0
+    seam = 0.5 * TOLERANCES["exact"].resolve(math.hypot(span, 10.0))
+    real = gmsh.model.occ.intersect
+    calls = []
+
+    def build():
+        _rect([(-1.0, 0, 0), (seam, 0, 0), (seam, 10, 0), (-1.0, 10, 0)])
+        _rect([(seam, 0, 0), (20, 0, 0), (20, 10, 0), (seam, 10, 0)])
+        _rect([(-20, 0, 0), (-1.0, 0, 0), (-1.0, 10, 0), (-20, 10, 0)])
+        gmsh.model.occ.fragment([(2, t) for _d, t in gmsh.model.occ.getEntities(2)], [])
+        gmsh.model.occ.synchronize()
+
+    def reslit(objects, tools, **kwargs):
+        out, out_map = real(objects, tools, **kwargs)
+        calls.append(1)
+        if not (inject and len(calls) == 1):
+            return out, out_map
+        # Rebuild every kept piece on curves of its own (as if OCC had
+        # replaced the curve it shared with the untouched face).
+        occ = gmsh.model.occ
+        renamed = {}
+        for children in out_map:
+            for dim, tag in children:
+                if dim == 2 and tag not in renamed:
+                    renamed[tag] = occ.copy([(2, tag)])[0][1]
+        occ.remove([(2, tag) for tag in renamed], recursive=True)
+        swap = lambda items: [(d, renamed.get(t, t) if d == 2 else t) for d, t in items]  # noqa: E731
+        return swap(out), [swap(children) for children in out_map]
+
+    monkeypatch.setattr(gmsh.model.occ, "intersect", reslit)
+    results = {}
+    for crossing in (False, True):
+        inject = crossing
+        calls.clear()
+        with _session():
+            build()
+            surfaces = [t for _d, t in gmsh.model.getEntities(2)]
+            groups = [OccSurfaceGroup("all", OccSurfaceSelector(surfaces), OccSurfaceRole("wall"))]
+            result = auto_cut_occ_geometry(groups, planes=("x0",), solid_cut=False,
+                                           crossing_faces_only=crossing)
+            results[crossing] = (result.planes, _group_geometry(result), _topology(), _curve_adjacency(),
+                                 result.report["cut"]["route"])
     assert results[True] == results[False]
     assert results[True][-1] == "faces"
 
