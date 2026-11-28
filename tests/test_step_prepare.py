@@ -483,7 +483,9 @@ def test_a_removed_bspline_source_whose_box_reaches_the_kept_side_gets_nothing(w
 
         assert result.planes == ("x0",)
         assert result.parent_to_children[sources[1]] == []
-        assert groups["source"] == [sources[0]]
+        # The kept source is its own piece (renumbered when cut as one shell).
+        assert len(result.parent_to_children[sources[0]]) == 1
+        assert groups["source"] == result.parent_to_children[sources[0]]
         assert not set(groups["rigid"]) & set(groups["source"])
 
 
@@ -529,7 +531,8 @@ def test_a_claim_on_a_piece_off_the_parents_surface_is_dropped(monkeypatch):
             [
                 OccSurfaceGroup("low", OccSurfaceSelector([low]), OccSurfaceRole("a")),
                 OccSurfaceGroup("high", OccSurfaceSelector([high]), OccSurfaceRole("b")),
-            ]
+            ],
+            shell_cut=False,  # a stale out_map claim is the face cut's
         )
 
         assert len(result.parent_to_children[low]) == 1
@@ -700,7 +703,7 @@ def test_no_temporary_geometry_survives_a_failure_during_the_cut(monkeypatch, ow
         groups = [OccSurfaceGroup("all", OccSurfaceSelector(tags), OccSurfaceRole("rigid"))]
 
         with pytest.raises(RuntimeError, match="injected"):
-            auto_cut_occ_geometry(groups, grid=5, planes=("x0",))
+            auto_cut_occ_geometry(groups, grid=5, planes=("x0",), shell_cut=False)
 
         monkeypatch.undo()
         gmsh.model.occ.synchronize()
@@ -754,6 +757,10 @@ def test_periodic_cylinder_cut_preserves_each_parent_and_has_no_leaks(planes):
         result = auto_cut_occ_geometry(groups, planes=planes)
 
         assert result.planes == planes
+        # The solid cut loses the wall; cut as one shell, the wall alone is
+        # converted to B-splines and glued back.
+        assert result.report["cut"]["route"] == "solids, then shell"
+        assert result.report["cut"]["coverage_repaired_parents"]
         for index, parent in enumerate(surfaces):
             children = result.parent_to_children[parent]
             assert children
