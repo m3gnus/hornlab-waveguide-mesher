@@ -979,6 +979,43 @@ def test_the_batched_claim_evidence_answers_as_the_point_loop(monkeypatch):
     assert set(batched.values()) >= {"on", "off"}
 
 
+def test_the_batched_coverage_check_answers_as_the_point_scan():
+    """``_uncovered_cut_parents`` projects every open sample onto a child in
+    one OCC call: each parent's coverage must be what the per-point scan
+    (``_closest_on_model``) gives, on a real cut and with a child missing."""
+    with _session():
+        gmsh.model.occ.addTorus(0, 0, 0, 30, 8)
+        gmsh.model.occ.addBox(-20, -20, 10, 40, 40, 10)
+        gmsh.model.occ.synchronize()
+        surfaces = [t for _d, t in gmsh.model.getEntities(2)]
+        copies = {s: gmsh.model.occ.copy([(2, s)])[0][1] for s in surfaces}
+        box = gmsh.model.occ.addBox(0, -100, -100, 200, 200, 200)
+        gmsh.model.occ.synchronize()
+        _out, out_map = gmsh.model.occ.intersect([(2, s) for s in surfaces], [(3, box)])
+        gmsh.model.occ.synchronize()
+        mapping = {s: [t for d, t in children if d == 2] for s, children in zip(surfaces, out_map)}
+        tolerance = 0.05
+
+        def scan(mapping):
+            missing = []
+            for parent, copy in copies.items():
+                points = step_prepare.sample_occ_surface_points(copy, grid=7)
+                points = points[points[:, 0] > tolerance]
+                boxes = {c: tuple(gmsh.model.getBoundingBox(2, c)) for c in mapping[parent]}
+                if any(not step_prepare._closest_on_model(p, candidates=mapping[parent], bboxes=boxes,
+                                                          tolerance=tolerance)[2] for p in points):
+                    missing.append(parent)
+            return missing
+
+        assert step_prepare._uncovered_cut_parents(mapping, copies, ("x0",), tolerance=tolerance,
+                                                   grid=7) == scan(mapping) == []
+        crossing = next(s for s in surfaces if len(mapping[s]) and gmsh.model.getBoundingBox(2, copies[s])[0] < 0)
+        broken = {**mapping, crossing: mapping[crossing][:-1] or []}
+        got = step_prepare._uncovered_cut_parents(broken, copies, ("x0",), tolerance=tolerance, grid=7)
+        assert got == scan(broken)
+        assert crossing in got
+
+
 def _open_shell():
     """An open shell (faces, no solid): a box with a round bore, its lid
     removed, plus a fin wholly on the kept side and one wholly beyond."""

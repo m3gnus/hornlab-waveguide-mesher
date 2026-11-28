@@ -1150,7 +1150,8 @@ def evaluate_occ_plane_symmetry(
     return verdict
 
 
-def _claim_evidence(parent: int, child: int, *, tolerance: float, grid: int) -> str:
+def _claim_evidence(parent: int, child: int, *, tolerance: float, grid: int,
+                    points: np.ndarray | None = None) -> str:
     """Whether a cut child lies on a copy of the parent it was reported from.
 
     ``"off"`` is proof that it does not: a sample of the child is further than
@@ -1158,9 +1159,11 @@ def _claim_evidence(parent: int, child: int, *, tolerance: float, grid: int) -> 
     outside the parent's trim and further than ``tolerance`` from its trim
     boundary. A real piece of the parent can do neither. ``"on"`` means every
     sample lies on the trimmed parent; ``"unknown"`` means the geometry could
-    not decide.
+    not decide. ``points`` are the child's samples when the caller already
+    has them (``sample_occ_surface_points`` on the same grid).
     """
-    points = sample_occ_surface_points(child, grid=grid)
+    if points is None:
+        points = sample_occ_surface_points(child, grid=grid)
     if not len(points):
         return "unknown"
     # One batched projection and one inside count settle the usual claims:
@@ -1289,7 +1292,8 @@ class _ClaimJudge:
                 possible[near.point[rows & ~(near.lower > self.tolerance)]] = True
                 if not np.all(possible):
                     return "off"
-        return _claim_evidence(self.copies[parent], child, tolerance=self.tolerance, grid=self.grid)
+        return _claim_evidence(self.copies[parent], child, tolerance=self.tolerance, grid=self.grid,
+                               points=self._points(child))
 
 
 def _verify_cut_parentage(
@@ -1518,18 +1522,48 @@ def _uncovered_cut_parents(
         known = None if parent_samples is None else parent_samples.get(parent)
         points = known if known is not None else sample_occ_surface_points(copy, grid=grid)
         points = points[np.all(points[:, axes] > tolerance, axis=1)]
-        children = mapping[parent]
-        bboxes = {
-            child: tuple(gmsh.model.getBoundingBox(2, child)) for child in children
-        }
-        if any(
-            not _closest_on_model(
-                point, candidates=children, bboxes=bboxes, tolerance=tolerance
-            )[2]
-            for point in points
-        ):
+        if not _covered_by(points, mapping[parent], tolerance):
             missing.append(parent)
     return missing
+
+
+def _covered_by(points: np.ndarray, faces: list[int], tolerance: float) -> bool:
+    """Whether every point is a hit on one of ``faces`` -- within
+    ``tolerance`` of it, its projection inside the trim -- as
+    ``_closest_on_model`` judges a hit, with one OCC projection per face of
+    the points still open near it."""
+    open_points = np.ones(len(points), dtype=bool)
+    for face in faces:
+        if not open_points.any():
+            break
+        box = np.asarray(gmsh.model.getBoundingBox(2, face), dtype=float)
+        gap = np.linalg.norm(np.maximum(np.maximum(box[:3] - points, points - box[3:]), 0.0), axis=1)
+        rows = np.flatnonzero(open_points & ~(gap > tolerance))
+        if not len(rows):
+            continue
+        try:
+            closest, parametric = gmsh.model.getClosestPoint(2, face, points[rows].ravel().tolist())
+            answers = list(zip(np.asarray(closest, dtype=float).reshape(-1, 3),
+                               np.asarray(parametric, dtype=float).reshape(len(rows), -1)))
+        except Exception:
+            answers = []
+        if len(answers) != len(rows):
+            # One point at a time, as before: a point OCC cannot project is
+            # no hit on this face.
+            answers = []
+            for row in rows:
+                try:
+                    closest, parametric = gmsh.model.getClosestPoint(2, face, points[row].tolist())
+                    answers.append((np.asarray(closest, dtype=float), np.asarray(parametric, dtype=float)))
+                except Exception:
+                    answers.append(None)
+        for row, answer in zip(rows, answers):
+            if answer is None:
+                continue
+            distance = float(np.linalg.norm(answer[0] - points[row]))
+            if not (distance > tolerance or not _parametric_point_on_face(face, answer[1])):
+                open_points[row] = False
+    return not open_points.any()
 
 
 def _align_cut_boundary_vertices(
