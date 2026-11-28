@@ -1365,23 +1365,35 @@ def _solid_cut_applies(volumes, surfaces: list[int], planes: tuple[str, ...],
     return True
 
 
-def _lies_in_a_cut_plane(face: int, axes: list[int], hair: float) -> bool:
-    """Whether ``face`` is flat and lies in one of the cut planes: its normal
-    along that axis and its centroid on the plane (OCC's padded box cannot
-    tell)."""
+def _plane_unit_normal(face: int) -> np.ndarray | None:
+    """A flat face's unit normal; ``None`` for a face that is not a plane or
+    whose normal OCC cannot give (zero or not finite)."""
     if gmsh.model.getType(2, face) != "Plane":
-        return False
+        return None
     try:
         lo, hi = gmsh.model.getParametrizationBounds(2, face)
         normal = np.asarray(gmsh.model.getNormal(
             face, [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])]), dtype=float)
+    except Exception:
+        return None
+    length = float(np.linalg.norm(normal))
+    if not (np.isfinite(length) and length > 0):
+        return None
+    return normal / length
+
+
+def _lies_in_a_cut_plane(face: int, axes: list[int], hair: float) -> bool:
+    """Whether ``face`` is flat and lies in one of the cut planes: its normal
+    along that axis and its centroid on the plane (OCC's padded box cannot
+    tell)."""
+    normal = _plane_unit_normal(face)
+    if normal is None:
+        return False
+    try:
         centre = gmsh.model.occ.getCenterOfMass(2, face)
     except Exception:
         return False
-    length = float(np.linalg.norm(normal))
-    if not length > 0:
-        return False
-    return any(abs(abs(normal[axis]) / length - 1.0) <= 1.0e-9 and abs(centre[axis]) <= hair
+    return any(abs(abs(normal[axis]) - 1.0) <= 1.0e-9 and abs(centre[axis]) <= hair
                for axis in axes)
 
 
@@ -1803,7 +1815,7 @@ def _cut_solids(
     Otherwise nothing of it is left and ``None`` returned: the originals are
     untouched for the face-by-face cut.
     """
-    keep = {tag for _dim, tag in gmsh.model.occ.getEntities(2)}
+    keep = _entity_snapshot()
     keep_volumes = {tag for _dim, tag in volumes}
     try:
         solids = gmsh.model.occ.copy(list(volumes))
@@ -1815,7 +1827,7 @@ def _cut_solids(
         if result:
             gmsh.model.occ.remove(result, recursive=False)
             gmsh.model.occ.synchronize()
-        remaining = [tag for _dim, tag in sorted(gmsh.model.getEntities(2)) if tag not in keep]
+        remaining = [tag for _dim, tag in sorted(gmsh.model.getEntities(2)) if tag not in keep[1]]
         mapping, undecided, caps = _attribute_cut_faces(
             remaining, parents, parent_boxes, planes, tolerance=tolerance, judge=judge,
             owners=owners)
@@ -1827,23 +1839,12 @@ def _cut_solids(
                                   tolerance=tolerance, grid=grid, parent_samples=parent_samples):
             raise RuntimeError("OCC solid cut lost retained portions")
     except Exception:
-        _discard_cut_result(keep, keep_volumes)
+        _discard_new_entities(keep)
         return None
     # Proven: remove the original solids with their own faces.
     gmsh.model.occ.remove(list(volumes), recursive=True)
     gmsh.model.occ.synchronize()
     return mapping, undecided, remaining
-
-
-def _discard_cut_result(keep: set[int], keep_volumes: set[int]) -> None:
-    """Remove every entity a failed solid cut left, keeping the originals and copies."""
-    solids = [item for item in gmsh.model.occ.getEntities(3) if item[1] not in keep_volumes]
-    if solids:
-        gmsh.model.occ.remove(solids, recursive=False)
-    faces = [(2, tag) for _dim, tag in gmsh.model.occ.getEntities(2) if tag not in keep]
-    if faces:
-        gmsh.model.occ.remove(faces, recursive=True)
-    gmsh.model.occ.synchronize()
 
 
 #: More suspected contacts than this are not checked pair by pair: the
@@ -1865,7 +1866,12 @@ def _touches_without_sharing(faces: list[int], hair: float) -> bool:
     it does not bound. Each such pair is then given to OCC's boolean on its
     own (``_glued_by_occ``), which says exactly whether that boolean would
     glue them -- ``hair`` only has to be generous. ``True`` also when OCC
-    cannot answer, or there are too many pairs to check one by one."""
+    cannot answer, or there are too many pairs to check one by one.
+
+    Out of scope: one connected shell that pierces itself away from every
+    probe (two faces of one body crossing between their sampled points).
+    That is invalid CAD; the face cut would imprint the crossing, the shell
+    cut keeps the same kept area without it."""
     try:
         curves: dict[int, set[int]] = {}
         for face in faces:
@@ -1906,6 +1912,9 @@ def _touches_without_sharing(faces: list[int], hair: float) -> bool:
         except Exception:
             return None
         closest = np.asarray(closest, dtype=float).reshape(-1, 3)
+        points_in = np.asarray(xyz, dtype=float).reshape(-1, 3)
+        if len(closest) != len(points_in) or len(parametric) % max(len(closest), 1):
+            return None
         parametric = np.asarray(parametric, dtype=float).reshape(len(closest), -1)
         rows = []
         for k, point in enumerate(np.asarray(xyz, dtype=float).reshape(-1, 3)):
@@ -1994,17 +2003,9 @@ def _glued_by_occ(a: int, b: int) -> bool:
     curves they share: a copy of the two (one copy, which keeps what they
     share) is fragmented, and it would unless each comes back as one face of
     its own with its area and as many curves and points as before, sharing
-    no more of them than before. ``True``
-    when OCC cannot answer. Nothing of the trial is left."""
-    keep = ({t for _d, t in gmsh.model.occ.getEntities(2)},
-            {t for _d, t in gmsh.model.occ.getEntities(1)},
-            {t for _d, t in gmsh.model.occ.getEntities(0)})
-
-    def shape(face: int) -> tuple[int, int]:
-        return (len({abs(t) for _d, t in gmsh.model.getBoundary([(2, face)], combined=False,
-                                                                 oriented=False)}),
-                len({abs(t) for _d, t in gmsh.model.getBoundary([(2, face)], combined=False,
-                                                                 oriented=False, recursive=True)}))
+    no more of them than before. ``True`` when OCC cannot answer. Nothing of
+    the trial is left."""
+    keep = _entity_snapshot()
 
     def union(faces: list[int]) -> tuple[int, int]:
         boundary = [(2, tag) for tag in faces]
@@ -2015,7 +2016,7 @@ def _glued_by_occ(a: int, b: int) -> bool:
     try:
         pair = [tag for _d, tag in gmsh.model.occ.copy([(2, a), (2, b)])]
         gmsh.model.occ.synchronize()
-        before = [(gmsh.model.occ.getMass(2, tag), shape(tag)) for tag in pair]
+        before = [(gmsh.model.occ.getMass(2, tag), union([tag])) for tag in pair]
         shared = union(pair)
         _out, out_map = gmsh.model.occ.fragment([(2, pair[0])], [(2, pair[1])])
         gmsh.model.occ.synchronize()
@@ -2025,15 +2026,14 @@ def _glued_by_occ(a: int, b: int) -> bool:
                  or union(sum(children, [])) != shared)
         if not glued:
             for (area, counts), (child,) in zip(before, children):
-                if (shape(child) != counts
+                if (union([child]) != counts
                         or not abs(gmsh.model.occ.getMass(2, child) - area) <= 1.0e-9 * max(abs(area), 1.0)):
                     glued = True
     except Exception:
         glued = True
-    try:
-        _discard_new_entities(*keep)
-    except Exception:
-        return True
+    # A trial OCC cannot clean up away leaves the model dirty: that raises,
+    # rather than letting a later cut mesh the trial's faces.
+    _discard_new_entities(keep)
     return glued
 
 
@@ -2074,10 +2074,18 @@ def _free_curves(faces: Iterable[int]) -> list[int]:
     return sorted(curve for curve, uses in count.items() if uses == 1)
 
 
-def _curve_samples(curve: int, count: int = 9) -> np.ndarray:
+def _curve_samples(curve: int, count: int = 17) -> np.ndarray:
+    """``count`` points along a curve's carrier, from a thousandth of its
+    parameter range inside each end (at the very ends gmsh can return the
+    topological vertex, which OCC may keep a tolerance away from the curve);
+    raises when OCC gives none or a non-finite one."""
     lo, hi = gmsh.model.getParametrizationBounds(1, curve)
-    params = np.linspace(float(lo[0]), float(hi[0]), count + 2)[1:-1]
-    return np.asarray(gmsh.model.getValue(1, curve, params.tolist()), dtype=float).reshape(-1, 3)
+    inset = 1.0e-3 * (float(hi[0]) - float(lo[0]))
+    params = np.linspace(float(lo[0]) + inset, float(hi[0]) - inset, count)
+    points = np.asarray(gmsh.model.getValue(1, curve, params.tolist()), dtype=float).reshape(-1, 3)
+    if not len(points) or not np.all(np.isfinite(points)):
+        raise RuntimeError(f"OCC gave no points along curve {curve}")
+    return points
 
 
 def _curve_polyline(curves: Iterable[int], spacing: float) -> tuple[np.ndarray, np.ndarray]:
@@ -2085,6 +2093,8 @@ def _curve_polyline(curves: Iterable[int], spacing: float) -> tuple[np.ndarray, 
     at most ``spacing`` of curve length apart (so a segment strays from its
     arc by far less than ``spacing`` unless the curve bends tighter than
     that); ``occ_face_index``'s point-to-segment distances apply."""
+    if not spacing > 0:
+        raise ValueError("spacing must be positive")
     starts, ends = [], []
     for curve in curves:
         lo, hi = gmsh.model.getParametrizationBounds(1, curve)
@@ -2102,18 +2112,57 @@ def _curve_polyline(curves: Iterable[int], spacing: float) -> tuple[np.ndarray, 
     return np.vstack(starts), np.vstack(ends)
 
 
-def _discard_new_entities(faces: set[int], curves: set[int], points: set[int]) -> None:
-    """Remove every volume, and every face, curve and point not in the given
-    sets: what a failed attempt left."""
+def _lies_along(points: np.ndarray, curves: Iterable[int], reach: float) -> bool:
+    """Whether every point lies within ``reach`` of one of ``curves``: by
+    OCC's projection, or -- for a curve OCC cannot project onto -- by a
+    polyline of it whose points lie at most ``reach`` of length apart."""
+    boxes = {curve: np.asarray(gmsh.model.getBoundingBox(1, curve), dtype=float) for curve in curves}
+    polylines: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    open_rows = np.ones(len(points), dtype=bool)
+    for curve, box in boxes.items():
+        rows = np.flatnonzero(open_rows & np.all(points >= box[:3] - reach, axis=1)
+                              & np.all(points <= box[3:] + reach, axis=1))
+        if not len(rows):
+            continue
+        try:
+            closest, _t = gmsh.model.getClosestPoint(1, curve, points[rows].ravel().tolist())
+            gaps = np.linalg.norm(np.asarray(closest, dtype=float).reshape(-1, 3) - points[rows], axis=1)
+            if len(gaps) != len(rows):
+                raise RuntimeError("OCC projected some points only")
+        except Exception:
+            if curve not in polylines:
+                polylines[curve] = _curve_polyline([curve], reach)
+            gaps = occ_face_index._segment_distance(points[rows], *polylines[curve], reach)
+        open_rows[rows[gaps <= reach]] = False
+        if not open_rows.any():
+            return True
+    return not open_rows.any()
+
+
+def _entity_snapshot() -> tuple[set[int], set[int], set[int], set[int]]:
+    """The model's volumes, faces, curves and points, by tag (for
+    ``_discard_new_entities``)."""
+    return tuple({tag for _d, tag in gmsh.model.occ.getEntities(dim)}  # type: ignore[return-value]
+                 for dim in (3, 2, 1, 0))
+
+
+def _discard_new_entities(snapshot: tuple[set[int], set[int], set[int], set[int]]) -> None:
+    """Remove every volume, face, curve and point not in ``snapshot``
+    (``_entity_snapshot``): what a failed attempt left, loose curves and
+    points included. Raises when OCC cannot."""
     gmsh.model.occ.synchronize()
-    volumes = gmsh.model.occ.getEntities(3)
+    volumes = [(3, tag) for _d, tag in gmsh.model.occ.getEntities(3) if tag not in snapshot[0]]
     if volumes:
         gmsh.model.occ.remove(volumes, recursive=False)
-    for dim, keep in ((2, faces), (1, curves), (0, points)):
+    for dim, keep in ((2, snapshot[1]), (1, snapshot[2]), (0, snapshot[3])):
         doomed = [(dim, tag) for _d, tag in gmsh.model.occ.getEntities(dim) if tag not in keep]
         if doomed:
             gmsh.model.occ.remove(doomed, recursive=True)
     gmsh.model.occ.synchronize()
+    left = [dim for dim, keep in ((3, snapshot[0]), (2, snapshot[1]), (1, snapshot[2]), (0, snapshot[3]))
+            if {tag for _d, tag in gmsh.model.occ.getEntities(dim)} - keep]
+    if left:
+        raise RuntimeError(f"OCC could not remove what a failed cut left (dimensions {left})")
 
 
 def _cut_as_one_shell(
@@ -2130,43 +2179,60 @@ def _cut_as_one_shell(
     shells -- while the faces of one argument are taken as already meeting
     only along their shared curves. So a copy of all faces (one copy, which
     keeps their shared curves) is wrapped in one volume, open or closed, and
-    split by the clipping box in one ``fragment``. The pieces on the kept
-    side are the cut; the rest (the box, pieces beyond a plane or lying in
-    it) is removed, and the kept pieces are claimed by the parents they lie
-    on (``_attribute_cut_faces``) with the solid cut's evidence.
+    split by the clipping box in one ``fragment``.
+
+    gmsh reports no face history for a volume's faces (``out_map`` lists
+    volumes only, and the copies' tags are reused by pieces), so the pieces
+    are told apart by geometry, and anything doubtful fails the attempt
+    rather than being kept: a kept piece has no sample and no point along
+    its curves below a hair (``1e-3`` of the tolerance) past a plane (OCC
+    can leave an input unsplit beside its pieces; that is dropped); pieces of
+    the box, pieces beyond a plane and pieces lying in it are removed. The
+    rest is claimed by the parents it lies on (``_attribute_cut_faces``,
+    the solid cut's evidence) and must cover every parent; no parent may
+    keep more area than it had, no piece may be kept twice, and no
+    curve may bound more pieces than such curves bounded faces before.
 
     A face the split loses (a periodic face OCC cannot split, found by the
     coverage check) is converted to rational B-splines in a second attempt,
-    which converts no other face, and the converted face's curves -- no
-    longer shared after the conversion -- are glued back onto its
-    neighbours (``Geometry.OCCBooleanGlue`` full: the pieces meet only along
-    coincident curves). The result must be as sealed as the model: every
-    curve bounding one kept piece lies in a cut plane or along a curve that
-    bounded one face before (within ``tolerance`` of its polyline: a crack
-    opens along a curve two faces shared, away from every free one). When anything is unproven the attempt leaves
-    nothing behind and ``None`` is returned (the originals are untouched).
-    On success the originals are removed and the parentage, undecided
-    claims, kept pieces and converted parents are returned.
+    which converts no other face; its curves, no longer shared after the
+    conversion, are glued back onto the pieces near it
+    (``Geometry.OCCBooleanGlue`` full: they meet only along coincident
+    curves), which must keep every piece and its area. The result must be as
+    sealed as the model, to a hair: every curve bounding one kept piece lies
+    in a cut plane or along a curve that bounded one face before, and no two
+    such curves lie on each other (a crack). When anything is unproven the
+    attempt leaves nothing behind (``_discard_new_entities``) and ``None``
+    is returned (the originals are untouched). On success the originals are
+    removed and the parentage, undecided claims, kept pieces and converted
+    parents are returned.
     """
     axes = [SYMMETRY_AXIS_FOR_PLANE[plane] for plane in planes]
-    keep_faces = {tag for _d, tag in gmsh.model.occ.getEntities(2)}
-    keep_curves = {tag for _d, tag in gmsh.model.occ.getEntities(1)}
-    keep_points = {tag for _d, tag in gmsh.model.occ.getEntities(0)}
+    snapshot = _entity_snapshot()
+    keep_faces = snapshot[1]
     span = max(hi[k] - lo[k] for k in range(3))
     noise = 1.0e-9 * span
+    hair = max(1.0e-3 * tolerance, 1.0e-12)
     try:
-        free_before = _curve_polyline(_free_curves(surfaces), tolerance)
+        free_before = _free_curves(surfaces)
+        shared_before = _curve_uses(surfaces)
+        areas = {surface: float(gmsh.model.occ.getMass(2, surface)) for surface in surfaces}
     except Exception:
         return None
+    many_before = sum(1 for uses in shared_before.values() if uses > 2)
     convert: list[int] = []
     for _attempt in range(2):
         try:
             copied = [tag for _d, tag in gmsh.model.occ.copy([(2, surface) for surface in surfaces])]
             if len(copied) != len(surfaces):
                 raise RuntimeError("OCC returned incomplete face copies")
+            converted_boxes = []
             if convert:
-                gmsh.model.occ.convertToNURBS(
-                    [(2, tag) for surface, tag in zip(surfaces, copied) if surface in convert])
+                targets = [tag for surface, tag in zip(surfaces, copied) if surface in convert]
+                gmsh.model.occ.convertToNURBS([(2, tag) for tag in targets])
+                gmsh.model.occ.synchronize()
+                converted_boxes = [np.asarray(gmsh.model.getBoundingBox(2, tag), dtype=float)
+                                   for tag in targets]
             shell = gmsh.model.occ.addSurfaceLoop(copied, sewing=False)
             volume = gmsh.model.occ.addVolume([shell])
             box = gmsh.model.occ.addBox(lo[0], lo[1], lo[2], hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])
@@ -2179,7 +2245,7 @@ def _cut_as_one_shell(
             for _d, piece in gmsh.model.getEntities(2):
                 if piece in keep_faces:
                     continue
-                side = _shell_piece_side(piece, axes, lo, hi, noise, tolerance, grid)
+                side = _shell_piece_side(piece, axes, lo, hi, noise, hair, grid)
                 if side is None:
                     raise RuntimeError(f"OCC split left surface {piece} on no side of a plane")
                 if not side:
@@ -2187,25 +2253,32 @@ def _cut_as_one_shell(
             if drop:
                 gmsh.model.occ.remove([(2, piece) for piece in drop], recursive=True)
                 gmsh.model.occ.synchronize()
-            if convert:
-                kept = [(2, tag) for _d, tag in gmsh.model.getEntities(2) if tag not in keep_faces]
+            if converted_boxes:
+                # Only the pieces near a converted face take part in the glue.
+                near = [(2, tag) for _d, tag in gmsh.model.getEntities(2) if tag not in keep_faces
+                        and any(np.all(np.asarray(gmsh.model.getBoundingBox(2, tag))[:3] <= cb[3:] + hair)
+                                and np.all(cb[:3] <= np.asarray(gmsh.model.getBoundingBox(2, tag))[3:] + hair)
+                                for cb in converted_boxes)]
+                before = (len(near), sum(gmsh.model.occ.getMass(*item) for item in near))
                 glue = gmsh.option.getNumber("Geometry.OCCBooleanGlue")
                 gmsh.option.setNumber("Geometry.OCCBooleanGlue", 2)
                 try:
-                    gmsh.model.occ.fragment(kept, [])
+                    out, _map = gmsh.model.occ.fragment(near, [])
                 finally:
                     gmsh.option.setNumber("Geometry.OCCBooleanGlue", glue)
                 gmsh.model.occ.synchronize()
+                glued = [item for item in out if item[0] == 2]
+                after = (len(glued), sum(gmsh.model.occ.getMass(*item) for item in glued))
+                # Every piece kept (a dropped sliver is a dropped face) and the
+                # area to OCC's quadrature of the re-made boundary curves,
+                # which moves by up to 1e-4 here (the periodic test cylinder).
+                if after[0] != before[0] or abs(after[1] - before[1]) > 1.0e-3 * max(before[1], 1.0):
+                    raise RuntimeError(f"the glue after the B-spline conversion changed the pieces {before} -> {after}")
             remaining = sorted(tag for _d, tag in gmsh.model.getEntities(2) if tag not in keep_faces)
             # What the box left that bounds no face (its own curves and points).
-            loose = ([(1, tag) for _d, tag in gmsh.model.getEntities(1) if tag not in keep_curves]
-                     + [(0, tag) for _d, tag in gmsh.model.getEntities(0) if tag not in keep_points])
-            used = {abs(tag) for _d, tag in gmsh.model.getBoundary(
-                [(2, tag) for tag in remaining], combined=False, oriented=False)}
-            used_points = {abs(tag) for _d, tag in gmsh.model.getBoundary(
-                [(2, tag) for tag in remaining], combined=False, oriented=False, recursive=True)}
-            loose = [(dim, tag) for dim, tag in loose
-                     if (dim == 1 and tag not in used) or (dim == 0 and tag not in used_points)]
+            loose_curves, loose_points = _loose_entities()
+            loose = ([(1, tag) for tag in sorted(loose_curves - snapshot[2])]
+                     + [(0, tag) for tag in sorted(loose_points - snapshot[3])])
             if loose:
                 gmsh.model.occ.remove(loose, recursive=False)
                 gmsh.model.occ.synchronize()
@@ -2222,17 +2295,15 @@ def _cut_as_one_shell(
             if uncovered:
                 if convert:
                     raise RuntimeError(f"OCC shell cut lost retained portions of surfaces {uncovered}")
-                _discard_new_entities(keep_faces, keep_curves, keep_points)
+                _discard_new_entities(snapshot)
                 convert = uncovered
                 continue
-            for curve in _free_curves(remaining):
-                points = _curve_samples(curve)
-                if not (any(np.all(np.abs(points[:, axis]) <= tolerance) for axis in axes)
-                        or np.all(occ_face_index._segment_distance(
-                            points, *free_before, tolerance) <= tolerance)):
-                    raise RuntimeError(f"OCC shell cut left curve {curve} open off the cut planes")
+            _check_shell_pieces(mapping, areas, hair)
+            if sum(1 for uses in _curve_uses(remaining).values() if uses > 2) > many_before:
+                raise RuntimeError("OCC shell cut made a curve bound more pieces than before")
+            _check_shell_sealed(remaining, free_before, axes, hair, tolerance)
         except Exception:
-            _discard_new_entities(keep_faces, keep_curves, keep_points)
+            _discard_new_entities(snapshot)
             return None
         # Proven: the originals go with their own curves and points.
         gmsh.model.occ.remove([(2, surface) for surface in surfaces], recursive=True)
@@ -2241,36 +2312,96 @@ def _cut_as_one_shell(
     return None
 
 
+def _curve_uses(faces: Iterable[int]) -> dict[int, int]:
+    """How many of ``faces`` each of their curves bounds."""
+    uses: dict[int, int] = {}
+    for _d, curve in gmsh.model.getBoundary([(2, face) for face in faces], combined=False,
+                                            oriented=False):
+        uses[abs(curve)] = uses.get(abs(curve), 0) + 1
+    return uses
+
+
+def _check_shell_pieces(mapping: Mapping[int, list[int]], areas: Mapping[int, float],
+                        hair: float) -> None:
+    """No parent keeps more area than it had, and no piece is kept twice
+    (two pieces with the same area whose centroids lie within ``hair``);
+    raises otherwise."""
+    for parent, children in mapping.items():
+        kept = sum(float(gmsh.model.occ.getMass(2, child)) for child in children)
+        if kept > areas[parent] * (1.0 + 1.0e-6) + 1.0e-9:
+            raise RuntimeError(f"OCC shell cut kept more of surface {parent} than it had")
+    pieces = sorted({child for children in mapping.values() for child in children})
+    shape = {piece: (float(gmsh.model.occ.getMass(2, piece)),
+                     np.asarray(gmsh.model.occ.getCenterOfMass(2, piece), dtype=float)) for piece in pieces}
+    for index, piece in enumerate(pieces):
+        area, centre = shape[piece]
+        for other in pieces[index + 1:]:
+            if (abs(shape[other][0] - area) <= 1.0e-9 * max(area, 1.0)
+                    and float(np.linalg.norm(shape[other][1] - centre)) <= hair):
+                raise RuntimeError(f"OCC shell cut kept surfaces {piece} and {other} on each other")
+
+
+def _check_shell_sealed(pieces: list[int], free_before: list[int], axes: list[int],
+                        reach: float, tolerance: float) -> None:
+    """Every curve bounding one piece is a piece of a curve that bounded one
+    face before (along it within ``reach``, a hair) or a rim: in a cut plane
+    within ``tolerance`` (OCC may keep a seam that close as the rim). No two
+    curves that are not pieces of curves free before may lie on each other,
+    within ``reach``: a crack along a curve two faces shared, wherever it
+    runs, has two such sides. Points from just inside each end. Raises
+    otherwise."""
+    free = _free_curves(pieces)
+    samples = {curve: _curve_samples(curve) for curve in free}
+    old = {curve: _lies_along(points, free_before, reach) for curve, points in samples.items()}
+    for curve, points in samples.items():
+        if not (old[curve] or any(np.all(np.abs(points[:, axis]) <= tolerance) for axis in axes)):
+            raise RuntimeError(f"OCC shell cut left curve {curve} open off the cut planes")
+    # A degenerate curve (a pole: every point the same) is no side of a crack.
+    new = [curve for curve in free if not old[curve]
+           and float(np.max(np.ptp(samples[curve], axis=0))) > reach]
+    boxes = {curve: np.asarray(gmsh.model.getBoundingBox(1, curve), dtype=float) for curve in new}
+    for index, curve in enumerate(new):
+        for other in new[index + 1:]:
+            a, b = boxes[curve], boxes[other]
+            if np.any(a[:3] > b[3:] + reach) or np.any(b[:3] > a[3:] + reach):
+                continue
+            if _lies_along(samples[curve][1:-1], [other], reach):
+                raise RuntimeError(f"OCC shell cut left curves {curve} and {other} on each other")
+
+
 def _shell_piece_side(piece: int, axes: list[int], lo: list[float], hi: list[float],
-                      noise: float, tolerance: float, grid: int) -> bool | None:
-    """Whether a face the one-shell split left is a kept piece: ``False`` for
-    a piece of the clipping box (it lies on one of the box's faces), for a
-    face still reaching across a plane (an input OCC kept unsplit beside its
-    pieces: its samples lie farther than ``tolerance`` on both sides), or
-    for a piece beyond a cut plane or in it (its centroid -- an average of
-    points all on one side -- is not above the plane); ``True`` for one
-    wholly on the kept side; ``None`` when the centroid sits on a plane but
-    the piece does not lie in it, which only a piece thinner than the noise
-    could do."""
+                      noise: float, hair: float, grid: int) -> bool | None:
+    """Whether a face the one-shell split left is a kept piece.
+
+    ``False`` for a piece of the clipping box (a plane on one of the box's
+    faces); for a face with a sample or a point along its curves farther
+    than ``hair`` past a plane (a piece beyond it, or an input OCC kept
+    unsplit beside its pieces); for one lying in a plane. ``True`` for a
+    face wholly on the kept side, its centroid above every plane. ``None``
+    (doubt: the attempt fails) when the face cannot be sampled or its
+    centroid sits on a plane it does not lie in."""
     centre = np.asarray(gmsh.model.occ.getCenterOfMass(2, piece), dtype=float)
-    if gmsh.model.getType(2, piece) == "Plane":
-        try:
-            ulo, uhi = gmsh.model.getParametrizationBounds(2, piece)
-            normal = np.asarray(gmsh.model.getNormal(
-                piece, [0.5 * (ulo[0] + uhi[0]), 0.5 * (ulo[1] + uhi[1])]), dtype=float)
-            normal = normal / float(np.linalg.norm(normal))
-        except Exception:
-            return None
+    normal = _plane_unit_normal(piece)
+    if normal is not None:
         for k in range(3):
             if abs(abs(normal[k]) - 1.0) <= 1.0e-9 and min(abs(centre[k] - lo[k]),
                                                           abs(centre[k] - hi[k])) <= noise:
                 return False
+    elif gmsh.model.getType(2, piece) == "Plane":
+        return None
     box = gmsh.model.getBoundingBox(2, piece)
-    reaching = [axis for axis in axes if box[axis] < -tolerance and box[axis + 3] > tolerance]
-    if reaching:  # OCC's box holds the face: only then can its samples reach across
-        samples = sample_occ_surface_points(piece, grid=grid)
-        if any(np.any(samples[:, axis] < -tolerance) and np.any(samples[:, axis] > tolerance)
-               for axis in reaching):
+    reaching = [axis for axis in axes if box[axis] < -hair]
+    if reaching:  # OCC's box holds the face: only then can a point of it lie past a plane
+        try:
+            samples = sample_occ_surface_points(piece, grid=grid)
+            edges = [_curve_samples(abs(curve)) for _d, curve in gmsh.model.getBoundary(
+                [(2, piece)], combined=False, oriented=False)]
+        except Exception:
+            return None
+        if not len(samples) or not np.all(np.isfinite(samples)):
+            return None
+        points = np.vstack([samples, *edges]) if edges else samples
+        if any(np.any(points[:, axis] < -hair) for axis in reaching):
             return False
     if any(centre[axis] < -noise for axis in axes):
         return False

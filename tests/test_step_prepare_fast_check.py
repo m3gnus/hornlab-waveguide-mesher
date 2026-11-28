@@ -1145,26 +1145,17 @@ def test_faces_touching_without_shared_topology_are_cut_together(build):
     boolean over every face glues them: the one-shell cut must not be taken,
     so the seams stay closed (review probes, rounds 3 and 4c)."""
     results = {}
-    for crossing in (False, True):
+    for shell in (False, True):
         with _session():
             build()
             gmsh.model.occ.synchronize()
             surfaces = [t for _d, t in gmsh.model.getEntities(2)]
             groups = [OccSurfaceGroup("all", OccSurfaceSelector(surfaces), OccSurfaceRole("wall"))]
             result = auto_cut_occ_geometry(groups, planes=("x0",), solid_cut=False,
-                                           shell_cut=crossing)
-            results[crossing] = (result.planes, _group_geometry(result), _topology(), _curve_adjacency(),
+                                           shell_cut=shell)
+            results[shell] = (result.planes, _group_geometry(result), _topology(), _curve_adjacency(),
                                  result.report["cut"]["route"])
     assert results[True] == results[False]
-
-
-def _stray_entities():
-    faces = gmsh.model.getEntities(2)
-    curves = {abs(t) for _d, t in gmsh.model.getBoundary(faces, combined=False, oriented=False)}
-    points = {abs(t) for _d, t in gmsh.model.getBoundary(faces, combined=False, oriented=False,
-                                                          recursive=True)}
-    return ({t for _d, t in gmsh.model.getEntities(1)} - curves,
-            {t for _d, t in gmsh.model.getEntities(0)} - points)
 
 
 
@@ -1204,7 +1195,7 @@ def test_an_open_shell_cut_as_one_shell_keeps_the_same_faces(monkeypatch, force_
         with _session():
             result = auto_cut_occ_geometry(_open_shell(), planes=("x0",), shell_cut=shell)
             results[shell] = (result.planes, _group_geometry(result), _topology(), _curve_adjacency(),
-                              _free_edges_off_planes(result.planes), _stray_entities(),
+                              _free_edges_off_planes(result.planes), step_prepare._loose_entities(),
                               result.report["cut"]["route"],
                               result.report["cut"].get("coverage_repaired_parents"))
     face_cut, shell_cut = results[False], results[True]
@@ -1255,7 +1246,7 @@ def test_a_failure_inside_the_shell_cut_leaves_the_face_cut_as_before(monkeypatc
         assert result.report["cut"]["route"] == "shell, then faces"
         if name != "convertToNURBS":  # the face cut then repairs the forced loss its own way
             assert (_group_geometry(result), _topology(), _curve_adjacency()) == expected
-        assert _stray_entities() == (set(), set())
+        assert step_prepare._loose_entities() == (set(), set())
 
 
 def test_a_shell_cut_that_opens_a_curve_falls_back_to_the_face_cut(monkeypatch):
@@ -1352,3 +1343,242 @@ def test_a_long_curved_free_edge_is_not_taken_for_a_crack():
     _close_geometry(results[False][0], results[True][0])
     assert results[True][1:3] == results[False][1:3]
     assert (results[True][3], results[False][3]) == ("shell", "faces")
+
+
+# -- review round (stage 4c) ---------------------------------------------------
+
+
+def _after_shell_split(monkeypatch, change):
+    """Run ``change()`` right after the one-shell split's fragment (once)."""
+    real = gmsh.model.occ.fragment
+    done = []
+
+    def wrapped(objects, tools, *args, **kwargs):
+        result = real(objects, tools, *args, **kwargs)
+        if not done and objects and objects[0][0] == 3:
+            done.append(1)
+            gmsh.model.occ.synchronize()
+            change()
+        return result
+
+    monkeypatch.setattr(gmsh.model.occ, "fragment", wrapped)
+    return done
+
+
+def _shell_and_face_cut(monkeypatch, build, change, planes=("x0",)):
+    with _session():
+        build()
+        gmsh.model.occ.synchronize()
+        surfaces = [t for _d, t in gmsh.model.getEntities(2)]
+        groups = [OccSurfaceGroup("all", OccSurfaceSelector(surfaces), OccSurfaceRole("wall"))]
+        face = auto_cut_occ_geometry(groups, planes=planes, solid_cut=False, shell_cut=False,
+                                     feature_check=False)
+        face = (_group_geometry(face), _topology(), _curve_adjacency())
+    with _session():
+        build()
+        gmsh.model.occ.synchronize()
+        surfaces = [t for _d, t in gmsh.model.getEntities(2)]
+        groups = [OccSurfaceGroup("all", OccSurfaceSelector(surfaces), OccSurfaceRole("wall"))]
+        done = _after_shell_split(monkeypatch, change)
+        shell = auto_cut_occ_geometry(groups, planes=planes, solid_cut=False, shell_cut=True,
+                                      feature_check=False)
+        monkeypatch.undo()
+        result = (_group_geometry(shell), _topology(), _curve_adjacency(),
+                  shell.report["cut"]["route"], step_prepare._loose_entities())
+    assert done
+    return face, result
+
+
+def test_a_piece_kept_twice_makes_the_shell_cut_fall_back(monkeypatch):
+    """If OCC left a kept piece twice (a second face lying on it), the cut
+    would mesh it twice: the shell cut must not be taken."""
+    made: list[int] = []
+
+    def plate():
+        _rect([(-10, 0, 0), (10, 0, 0), (10, 10, 0), (-10, 10, 0)])
+
+    def duplicate():
+        # A second face on the kept piece: every curve of it free or a rim.
+        kept = [t for _d, t in gmsh.model.getEntities(2)
+                if gmsh.model.occ.getCenterOfMass(2, t)[0] > 1
+                and abs(gmsh.model.occ.getMass(2, t) - 100.0) < 1e-6
+                and np.ptp(np.reshape(gmsh.model.getBoundingBox(2, t), (2, 3))[:, 2]) < 1e-6]
+        assert len(kept) == 1
+        made.append(gmsh.model.occ.copy([(2, kept[0])])[0][1])
+        gmsh.model.occ.synchronize()
+
+    face, shell = _shell_and_face_cut(monkeypatch, plate, duplicate)
+    assert made
+    assert shell[:3] == face
+    assert shell[3] == "shell, then faces"
+    assert shell[4] == (set(), set())
+
+
+def test_an_input_left_unsplit_a_hair_past_the_plane_is_not_kept(monkeypatch):
+    """OCC can leave an input face unsplit beside its pieces. One that
+    reaches past the plane by less than the mirror tolerance (but more than
+    a hair) must still be dropped, not kept beside its own pieces."""
+    from hornlab_mesher.symmetry import TOLERANCES
+
+    depth = 0.5 * TOLERANCES["exact"].resolve(math.hypot(40.0, 10.0))
+
+    def build():
+        _rect([(-depth, 0, 0), (10, 0, 0), (10, 10, 0), (-depth, 10, 0)])
+        _rect([(-10, 0, 0), (-depth, 0, 0), (-depth, 10, 0), (-10, 10, 0)])
+        gmsh.model.occ.fragment([(2, t) for _d, t in gmsh.model.occ.getEntities(2)], [])
+
+    def leave_the_input():
+        # A face like the unsplit input: the shallow plate whole.
+        _rect([(-depth, 0, 0), (10, 0, 0), (10, 10, 0), (-depth, 10, 0)])
+        gmsh.model.occ.synchronize()
+
+    face, shell = _shell_and_face_cut(monkeypatch, build, leave_the_input)
+    _close_geometry(face[0], shell[0])
+    assert shell[1:3] == face[1:3]
+    assert shell[4] == (set(), set())
+
+
+def test_a_crack_near_the_plane_is_not_taken_for_a_rim(monkeypatch):
+    """Two kept pieces share a curve within the mirror tolerance of the
+    plane. If the cut gives one of them its own curve there, both sides of
+    the crack look free and near the plane: they lie on each other, so the
+    shell cut is not taken."""
+    from hornlab_mesher.symmetry import TOLERANCES
+
+    seam = 0.5 * TOLERANCES["exact"].resolve(math.hypot(40.0, 10.0))
+
+    def build():
+        _rect([(-1.0, 0, 0), (seam, 0, 0), (seam, 10, 0), (-1.0, 10, 0)])
+        _rect([(seam, 0, 0), (20, 0, 0), (20, 10, 0), (seam, 10, 0)])
+        _rect([(-20, 0, 0), (-1.0, 0, 0), (-1.0, 10, 0), (-20, 10, 0)])
+        gmsh.model.occ.fragment([(2, t) for _d, t in gmsh.model.occ.getEntities(2)], [])
+
+    def crack():
+        piece = next(t for _d, t in gmsh.model.getEntities(2)
+                     if 0 < gmsh.model.occ.getCenterOfMass(2, t)[0] < seam
+                     and abs(gmsh.model.occ.getCenterOfMass(2, t)[2]) < 1e-9)
+        gmsh.model.occ.copy([(2, piece)])
+        gmsh.model.occ.remove([(2, piece)], recursive=True)
+        gmsh.model.occ.synchronize()
+
+    face, shell = _shell_and_face_cut(monkeypatch, build, crack)
+    assert shell[:3] == face
+    assert shell[3] == "shell, then faces"
+    assert shell[4] == (set(), set())
+
+
+def test_a_failed_solid_cut_leaves_no_loose_curve_or_point(monkeypatch):
+    """Whatever a failed solid cut made -- loose curves and points too -- is
+    gone before the next route runs."""
+    real = gmsh.model.occ.intersect
+    made = []
+
+    def leave_strays(objects, tools, *args, **kwargs):
+        result = real(objects, tools, *args, **kwargs)
+        if objects and objects[0][0] == 3 and not made:
+            occ = gmsh.model.occ
+            made.append(occ.addLine(occ.addPoint(3.0, 2.0, 1.0), occ.addPoint(4.0, 2.0, 1.0)))
+            made.append(occ.addPoint(5.0, 2.0, 1.0))
+        return result
+
+    def unproven(*_args, **_kwargs):
+        raise RuntimeError("OCC cut left surface 999 with no parent")
+
+    monkeypatch.setattr(gmsh.model.occ, "intersect", leave_strays)
+    monkeypatch.setattr(step_prepare, "_attribute_cut_faces", unproven)
+    with _session():
+        _build("two-bores")
+        result = auto_cut_occ_geometry(_one_role(), planes=("x0",), feature_check=False)
+        assert made
+        assert result.report["cut"]["route"] == "solids, then faces"
+        assert step_prepare._loose_entities() == (set(), set())
+
+
+def test_a_contact_trial_that_cannot_clean_up_does_not_hide_it(monkeypatch):
+    """The pair trial for a suspected contact must not leave its faces in
+    the model: if it cannot remove them, that raises."""
+    with _session():
+        a = _rect([(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)])
+        b = _rect([(10, 0, 0), (20, 0, 0), (20, 10, 0), (10, 10, 0)])
+        gmsh.model.occ.synchronize()
+
+        def refuse(*_args, **_kwargs):
+            raise RuntimeError("cannot remove")
+
+        monkeypatch.setattr(step_prepare, "_discard_new_entities", refuse)
+        with pytest.raises(RuntimeError, match="cannot remove"):
+            step_prepare._glued_by_occ(a, b)
+
+
+def test_a_short_projection_answer_counts_as_a_contact(monkeypatch):
+    """When OCC projects fewer points than it was given, the contact screen
+    cannot tell: it answers that faces may touch (the face cut then runs)."""
+    with _session():
+        _rect([(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)])
+        _rect([(0, 0, 1), (10, 0, 1), (10, 10, 1), (0, 10, 1)])
+        _rect([(10, 0, 0), (10, 10, 0), (10, 10, 1), (10, 0, 1)])
+        gmsh.model.occ.fragment([(2, t) for _d, t in gmsh.model.occ.getEntities(2)], [])
+        gmsh.model.occ.synchronize()
+        real = gmsh.model.getClosestPoint
+
+        def short(dim, tag, coords):
+            closest, parametric = real(dim, tag, coords)
+            return closest[:3], parametric[:dim]
+
+        monkeypatch.setattr(gmsh.model, "getClosestPoint", short)
+        faces = [t for _d, t in gmsh.model.getEntities(2)]
+        assert step_prepare._touches_without_sharing(faces, 2.0) is True
+
+
+def test_a_plane_without_a_normal_is_doubt_not_a_side(monkeypatch):
+    with _session():
+        face = _rect([(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)])
+        gmsh.model.occ.synchronize()
+        monkeypatch.setattr(gmsh.model, "getNormal", lambda *_a, **_k: [0.0, 0.0, 0.0])
+        assert step_prepare._plane_unit_normal(face) is None
+        assert step_prepare._shell_piece_side(face, [0], [0, -50, -50], [50, 50, 50], 1e-9, 1e-4, 7) is None
+
+
+@pytest.mark.parametrize("neighbour", ["sliver", "split-edge"])
+def test_the_glue_after_a_conversion_keeps_slivers_and_split_edges(monkeypatch, neighbour):
+    """A lost face converted to B-splines is glued back onto its neighbours:
+    a 0.05 mm^2 sliver beside it and a neighbour edge split by a vertex must
+    come out as the face cut gives them (or the cut falls back to it)."""
+    def build():
+        _rect([(-10, 0, 0), (10, 0, 0), (10, 10, 0), (-10, 10, 0)])
+        if neighbour == "sliver":
+            _rect([(-10, 10, 0), (10, 10, 0), (10, 10.0025, 0), (-10, 10.0025, 0)])
+        else:
+            _rect([(-10, -5, 0), (0, -5, 0), (0, 0, 0), (-10, 0, 0)])
+            _rect([(0, -5, 0), (10, -5, 0), (10, 0, 0), (0, 0, 0)])
+        gmsh.model.occ.fragment([(2, t) for _d, t in gmsh.model.occ.getEntities(2)], [])
+
+    real = step_prepare._uncovered_cut_parents
+    calls: list[int] = []
+
+    def lose_the_wide_plate_first(mapping, copies, planes, **kwargs):
+        calls.append(1)
+        got = real(mapping, copies, planes, **kwargs)
+        if got or len(calls) > 1:
+            return got
+        return [max(copies, key=lambda p: gmsh.model.occ.getMass(2, copies[p]))]
+
+    results = {}
+    for shell in (False, True):
+        calls.clear()
+        with _session():
+            build()
+            gmsh.model.occ.synchronize()
+            surfaces = [t for _d, t in gmsh.model.getEntities(2)]
+            groups = [OccSurfaceGroup("all", OccSurfaceSelector(surfaces), OccSurfaceRole("wall"))]
+            monkeypatch.setattr(step_prepare, "_uncovered_cut_parents", lose_the_wide_plate_first)
+            result = auto_cut_occ_geometry(groups, planes=("x0",), solid_cut=False, shell_cut=shell,
+                                           feature_check=False)
+            monkeypatch.undo()
+            results[shell] = (_group_geometry(result), _topology(), _curve_adjacency(),
+                              result.report["cut"].get("coverage_repaired_parents"),
+                              step_prepare._loose_entities())
+    _close_geometry(results[False][0], results[True][0])
+    assert results[True][1:3] == results[False][1:3]
+    assert results[True][3] and results[False][3]
+    assert results[True][4] == (set(), set())
