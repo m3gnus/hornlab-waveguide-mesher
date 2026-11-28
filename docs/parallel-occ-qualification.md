@@ -12,7 +12,7 @@ tag, group, parentage claim and mesh byte, across thread settings and repeats.
 ## What it does
 
 For every model (STEP files you give it, plus a built-in synthetic set with
-`--synthetic`), role layout (`one-role`, `two-roles`) and crossing-faces setting, it
+`--synthetic`), role layout (`one-role`, `two-roles`) and shell-cut setting (`shell_cut` on and off), it
 runs `auto_cut_occ_geometry` (planes `x0,y0` by default) and records:
 
 - the cut planes, cut route, refusal or error;
@@ -33,7 +33,7 @@ process. The settings are:
 
 `Geometry.OCCParallel` is set for the whole session before the import, as the WG child
 would set it. Every row is compared field by field with `serial-r0` of the same model,
-layout and crossing setting.
+layout and shell-cut setting.
 
 ## How to run
 
@@ -48,10 +48,10 @@ python scripts/qualify_parallel_occ.py --synthetic @corpus.txt --out results/<pl
   in this repository). STEP paths may also be given directly. Without STEPs, use
   `--synthetic` alone (a smoke test, not a qualification).
 - Defaults: `--threads 0,1,2,8`, `--cpus 1,2,4` (ignored on macOS, which has no CPU
-  affinity), `--repeats 3`, `--crossing both`, `--variants one-role,two-roles`.
-  A shorter run: `--threads 0,8 --cpus "" --repeats 2 --crossing on`.
+  affinity), `--repeats 3`, `--shell both`, `--variants one-role,two-roles`.
+  A shorter run: `--threads 0,8 --cpus "" --repeats 2 --shell on`.
 - It is a heavy job (on the shared Mac it goes through the compute broker): runs =
-  models x layouts x crossing settings x (2 + repeats x (threads + cpus)). With the
+  models x layouts x shell settings x (2 + repeats x (threads + cpus)). With the
   defaults and about 75 STEPs that is several hours; the shorter run above is about
   25 minutes on an M-series Mac.
 - macOS, Linux and Windows run the same command (Windows: `py -3 scripts\qualify_parallel_occ.py ...`).

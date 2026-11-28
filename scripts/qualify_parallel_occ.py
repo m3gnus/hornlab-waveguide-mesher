@@ -128,7 +128,7 @@ def _signature(result: Any, mesh_divisions: float) -> dict[str, Any]:
                 len(gmsh.model.getEntities(d)) for d in (3, 2, 1, 0)], "triangles": int(triangles)}
 
 
-def _run_one(source: str, build: Any, variant: str, planes: tuple[str, ...], crossing: bool,
+def _run_one(source: str, build: Any, variant: str, planes: tuple[str, ...], shell: bool,
              parallel: bool, threads: int, mesh_divisions: float) -> dict[str, Any]:
     import gmsh
 
@@ -163,7 +163,7 @@ def _run_one(source: str, build: Any, variant: str, planes: tuple[str, ...], cro
                                       OccSurfaceRole("rigid"))]
         t0 = time.perf_counter()
         try:
-            result = auto_cut_occ_geometry(groups, planes=planes, crossing_faces_only=crossing)
+            result = auto_cut_occ_geometry(groups, planes=planes, shell_cut=shell)
         except RuntimeError as exc:
             return {"refused": str(exc)[:300], "t_import": t_import, "t_cut": time.perf_counter() - t0}
         t_cut = time.perf_counter() - t0
@@ -190,12 +190,12 @@ def _worker(args: argparse.Namespace) -> int:
     with open(args.out, "a", encoding="utf-8") as handle:
         for key, source, build in models:
             for variant in args.variants.split(","):
-                for crossing in ([False, True] if args.crossing == "both" else [args.crossing == "on"]):
-                    row = {"model": key, "variant": variant, "crossing": crossing, "setting": args.setting,
+                for shell in ([False, True] if args.shell == "both" else [args.shell == "on"]):
+                    row = {"model": key, "variant": variant, "shell": shell, "setting": args.setting,
                            "parallel": args.parallel, "threads": args.threads, "cpus": applied,
                            "repeat": args.repeat}
                     try:
-                        row.update(_run_one(source, build, variant, planes, crossing, args.parallel,
+                        row.update(_run_one(source, build, variant, planes, shell, args.parallel,
                                             args.threads, args.mesh_divisions))
                     except Exception as exc:  # recorded, compared like any result
                         row["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
@@ -246,23 +246,23 @@ def _settings(threads: list[int], cpus: list[int], repeats: int) -> list[dict[st
 
 
 def compare(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Every row against the first serial run of the same model/variant/crossing."""
+    """Every row against the first serial run of the same model/variant/shell setting."""
     reference: dict[tuple, dict[str, Any]] = {}
     for row in rows:
         if row["setting"] == "serial-r0":
-            reference[(row["model"], row["variant"], row["crossing"])] = row
+            reference[(row["model"], row["variant"], row["shell"])] = row
     compared = identical = 0
     mismatches = []
     speed: dict[str, list[float]] = {}
     for row in rows:
-        key = (row["model"], row["variant"], row["crossing"])
+        key = (row["model"], row["variant"], row["shell"])
         ref = reference.get(key)
         if ref is None or row is ref:
             continue
         compared += 1
         fields = [f for f in COMPARED if row.get(f) != ref.get(f)]
         if fields:
-            mismatches.append({"model": row["model"], "variant": row["variant"], "crossing": row["crossing"],
+            mismatches.append({"model": row["model"], "variant": row["variant"], "shell": row["shell"],
                                "setting": row["setting"], "fields": fields})
         else:
             identical += 1
@@ -300,7 +300,7 @@ def _driver(args: argparse.Namespace) -> int:
         command = [sys.executable, str(Path(__file__).resolve()), "--worker", "--out", str(rows_path),
                    "--setting", setting["setting"], "--threads", str(setting["threads"]),
                    "--cpus", str(setting["cpus"]), "--repeat", str(setting["repeat"]),
-                   "--planes", args.planes, "--variants", args.variants, "--crossing", args.crossing,
+                   "--planes", args.planes, "--variants", args.variants, "--shell", args.shell,
                    "--mesh-divisions", str(args.mesh_divisions)]
         if setting["parallel"]:
             command.append("--parallel")
@@ -333,7 +333,7 @@ def _compare_files(paths: list[str]) -> int:
     tables = []
     for path in paths:
         rows = [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
-        tables.append({(r["model"], r["variant"], r["crossing"]): r for r in rows if r["setting"] == "serial-r0"})
+        tables.append({(r["model"], r["variant"], r["shell"]): r for r in rows if r["setting"] == "serial-r0"})
     keys = set(tables[0]).intersection(*tables[1:])
     same = [k for k in keys if all(all(t[k].get(f) == tables[0][k].get(f) for f in COMPARED) for t in tables[1:])]
     print(json.dumps({"common_runs": len(keys), "identical_across_files": len(same)}, indent=2))
@@ -356,8 +356,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repeats", type=int, default=3, help="repeats per parallel setting")
     parser.add_argument("--planes", default=PLANES_DEFAULT, help="planes the auto-cut may cut")
     parser.add_argument("--variants", default="one-role,two-roles", help="role layouts to run")
-    parser.add_argument("--crossing", choices=("off", "on", "both"), default="both",
-                        help="the crossing-faces cut for open shells")
+    parser.add_argument("--shell", choices=("off", "on", "both"), default="both",
+                        help="the one-shell cut (shell_cut) for what is not cut as solids")
     parser.add_argument("--mesh-divisions", type=float, default=40.0,
                         help="surface mesh size = model diagonal / this")
     parser.add_argument("--compare", nargs="+", metavar="ROWS",
