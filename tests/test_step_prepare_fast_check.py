@@ -561,12 +561,16 @@ def _ridge_sheet(height):
 @pytest.mark.parametrize("height", [0.3, 5.0])
 def test_a_narrow_spline_ridge_between_chord_probes_is_not_accepted(height):
     """The chord error is measured, not proven: a hit on a curved face is
-    confirmed by OCC, so the hidden ridge is rejected like the exact scan."""
+    confirmed by OCC, so the hidden ridge is rejected like the exact scan.
+    The probe is sized for a 0.05 % tolerance (its sampled flank is ~3 such
+    tolerances off), so it runs at that tolerance: what it checks, the fast
+    path against the exact scan, does not depend on the CAD policy's value."""
     verdicts = {}
     for fast in (False, True):
         with _session():
             _ridge_sheet(height)
-            result = auto_cut_occ_geometry(_one_role(), planes=("x0",), fast_check=fast)
+            result = auto_cut_occ_geometry(_one_role(), planes=("x0",), fast_check=fast,
+                                           tolerance_rel=5.0e-4)
             verdicts[fast] = result.report["planes"]["x0"]
     assert verdicts[False]["accepted"] is False
     assert verdicts[True]["accepted"] is False
@@ -807,13 +811,18 @@ def _bent_sheet(radius, hole=True):
 def test_a_one_sided_hole_on_a_tight_bend_is_rejected(radius):
     """A smooth bend tighter than ~7.6 tolerances turns by more than 30
     degrees over the crease probe, but it is no crease: the hole's edges
-    mirror onto no edge. The bare sheet passes."""
+    mirror onto no edge. The bare sheet passes. The probe is sized for a
+    0.05 % tolerance (at 1 % of this 970 mm sheet the 1.2 mm hole lies within
+    the slack of the bend's own boundary curves), so it runs at that
+    tolerance: the crease logic it checks does not depend on the policy."""
     with _session():
-        report = auto_cut_occ_geometry(_bent_sheet(radius), planes=("x0",)).report
+        report = auto_cut_occ_geometry(_bent_sheet(radius), planes=("x0",),
+                                       tolerance_rel=5.0e-4).report
     assert report["planes"]["x0"]["accepted"] is False
     assert report["mirror_check_points"]["x0"]["edge_mismatches"] > 0
     with _session():
-        report = auto_cut_occ_geometry(_bent_sheet(radius, hole=False), planes=("x0",)).report
+        report = auto_cut_occ_geometry(_bent_sheet(radius, hole=False), planes=("x0",),
+                                       tolerance_rel=5.0e-4).report
     assert report["planes"]["x0"]["accepted"] is True
 
 
@@ -821,7 +830,8 @@ def test_a_wrong_facing_hit_is_not_excused_by_another_faces_carrier():
     """A low one-sided boss's walls mirror onto the plate,
     facing the wrong way. A rib wall of the same role on the same carrier
     plane, 0.1 mm beyond the mirrored samples, must not excuse them: its
-    trimmed face is not within tolerance."""
+    trimmed face is not within tolerance. Sized for a 0.05 % tolerance (the
+    rib is 0.1 mm away), so it runs at that tolerance."""
     with _session():
         occ = gmsh.model.occ
         plate = occ.addBox(-60, -30, -2, 120, 60, 2)
@@ -831,7 +841,7 @@ def test_a_wrong_facing_hit_is_not_excused_by_another_faces_carrier():
         occ.synchronize()
         surfaces = [t for _d, t in gmsh.model.getEntities(2)]
         groups = [OccSurfaceGroup("all", OccSurfaceSelector(surfaces), OccSurfaceRole("wall"))]
-        report = auto_cut_occ_geometry(groups, planes=("x0",)).report
+        report = auto_cut_occ_geometry(groups, planes=("x0",), tolerance_rel=5.0e-4).report
     stats = report["mirror_check_points"]["x0"]
     assert report["planes"]["x0"]["accepted"] is False
     # Every sample the tessellation left to the exact scan is a boss wall's,
@@ -1582,3 +1592,107 @@ def test_the_glue_after_a_conversion_keeps_slivers_and_split_edges(monkeypatch, 
     assert results[True][1:3] == results[False][1:3]
     assert results[True][3] and results[False][3]
     assert results[True][4] == (set(), set())
+
+
+# -- step E: one CAD mirror tolerance, 1 % of the diagonal ---------------------
+
+
+@pytest.mark.parametrize("feature", ["boss", "pocket"])
+def test_a_one_sided_feature_within_the_cad_slack_is_still_refused(feature):
+    """A 40 x 40 x 5 mm boss (or pocket) on one side of a 600 x 400 x 200 box:
+    5 mm is ten times the old tolerance (0.05 %, 0.37 mm) but within the one
+    CAD tolerance (1 %, 7.5 mm), so distance alone would let it through. Its
+    walls face the wrong way and its sharp edges mirror onto no edge."""
+
+    with _session():
+        occ = gmsh.model.occ
+        box = occ.addBox(-300.0, -200.0, 0.0, 600.0, 400.0, 200.0)
+        if feature == "boss":
+            occ.fuse([(3, box)], [(3, occ.addBox(100.0, 50.0, 200.0, 40.0, 40.0, 5.0))])
+        else:
+            occ.cut([(3, box)], [(3, occ.addBox(100.0, 50.0, 195.0, 40.0, 40.0, 10.0))])
+        occ.synchronize()
+        result = auto_cut_occ_geometry(_one_role(), planes=("x0", "y0"))
+    report = result.report
+    diagonal = report["model_diagonal_step_units"]
+    assert report["tolerance_step_units"] == pytest.approx(1.0e-2 * diagonal)
+    assert 5.0 < report["tolerance_step_units"]
+    assert result.planes == ()
+    for plane in ("x0", "y0"):
+        assert report["planes"][plane]["accepted"] is False
+        assert report["planes"][plane]["feature_mismatches"] > 0
+
+
+def _half_faceted_tube(facets=12, radius=50.0, height=100.0):
+    """An open tube about z: a smooth half-cylinder on +x, the -x half
+    tessellated into ``facets`` flat strips (vertices on the circle). The
+    halves differ by the strips' sagitta, ~0.43 mm here: above the old
+    tolerance (0.05 % of the 173 mm diagonal, 0.087 mm), well within 1 %."""
+
+    occ = gmsh.model.occ
+    centre = occ.addPoint(0.0, 0.0, 0.0)
+    ends = [occ.addPoint(radius * math.cos(a), radius * math.sin(a), 0.0)
+            for a in (-0.5 * math.pi, 0.0, 0.5 * math.pi)]
+    curves = [occ.addCircleArc(ends[0], centre, ends[1]), occ.addCircleArc(ends[1], centre, ends[2])]
+    ring = [ends[2]] + [
+        occ.addPoint(radius * math.cos(a), radius * math.sin(a), 0.0)
+        for a in (0.5 * math.pi + math.pi * k / facets for k in range(1, facets))
+    ] + [ends[0]]
+    curves += [occ.addLine(a, b) for a, b in zip(ring[:-1], ring[1:])]
+    occ.extrude([(1, c) for c in curves], 0.0, 0.0, height)
+    occ.remove([(0, centre)])
+    occ.synchronize()
+
+
+def test_a_tessellation_glitch_within_the_cad_slack_is_accepted_with_its_residual():
+    """The two halves differ only by tessellation (well under 1 %): the plane
+    is accepted, with the measured residual above the quiet residual (the
+    old tolerance), so the caller can say symmetry was approximate."""
+
+    with _session():
+        _half_faceted_tube()
+        result = auto_cut_occ_geometry(_one_role(), planes=("x0",))
+    verdict = result.report["planes"]["x0"]
+    sagitta = 50.0 * (1.0 - math.cos(math.pi / 24))
+    diagonal = result.report["model_diagonal_step_units"]
+    assert result.planes == ("x0",)
+    assert verdict["accepted"] is True
+    assert verdict["feature_mismatches"] == 0
+    assert verdict["quiet_residual_step_units"] == pytest.approx(5.0e-4 * diagonal)
+    assert verdict["quiet_residual_step_units"] < verdict["max_residual_step_units"]
+    assert verdict["max_residual_step_units"] == pytest.approx(sagitta, rel=0.05)
+    assert verdict["max_residual_step_units"] < verdict["tolerance_step_units"]
+
+
+def test_an_exactly_symmetric_model_passes_quietly():
+    with _session():
+        _build("box")
+        report = auto_cut_occ_geometry(_one_role(), planes=("x0", "y0")).report
+    for plane in ("x0", "y0"):
+        verdict = report["planes"][plane]
+        assert verdict["accepted"] is True
+        assert verdict["max_residual_step_units"] <= verdict["quiet_residual_step_units"]
+
+
+def test_the_cut_keeps_its_own_band_not_the_mirror_tolerance():
+    """The wider mirror tolerance never reaches the cut: its band stays at
+    0.05 % of the diagonal, so a plane accepted before is cut as before."""
+
+    with _session():
+        _build("box")
+        report = auto_cut_occ_geometry(_one_role(), planes=("x0",)).report
+    diagonal = report["model_diagonal_step_units"]
+    assert report["cut_band_step_units"] == pytest.approx(step_prepare.AUTO_CUT_BAND_REL * diagonal)
+    assert step_prepare.AUTO_CUT_BAND_REL == 5.0e-4
+
+
+def test_a_tall_smooth_one_sided_ridge_is_refused_at_the_cad_tolerance():
+    """The hidden ridge (no edges) 5 mm tall on a 108 mm sheet: its sampled
+    flank is within the 1 % slack by distance, but faces the wrong way, so
+    the one-sided feature check still refuses it."""
+    with _session():
+        _ridge_sheet(5.0)
+        verdict = auto_cut_occ_geometry(_one_role(), planes=("x0",)).report["planes"]["x0"]
+    assert verdict["points_off_model"] == 0
+    assert verdict["accepted"] is False
+    assert verdict["feature_mismatches"] > 0

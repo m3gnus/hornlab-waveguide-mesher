@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from hornlab_mesher.symmetry import (
+    CAD_MIRROR_NOTE_REL,
     TOLERANCES,
     MirrorMatches,
     PlaneSymmetryVerdict,
@@ -42,7 +43,7 @@ def test_old_import_paths_name_the_same_objects():
     assert hornlab_mesher.PlaneSymmetryVerdict is symmetry.PlaneSymmetryVerdict
     assert step_prepare.snap_symmetry_plane_vertices is symmetry.snap_symmetry_plane_vertices
     assert step_prepare.DEFAULT_AUTO_CUT_TOLERANCE_REL == TOLERANCES["fitted"].relative
-    assert step_prepare.AUTO_CUT_SPAN_REL == symmetry.SPAN_TOLERANCE_REL
+    assert step_prepare.CAD_MIRROR_NOTE_REL is symmetry.CAD_MIRROR_NOTE_REL
     assert step_prepare.DEFAULT_SYMMETRY_SNAP_BAND_MM == symmetry.DEFAULT_SYMMETRY_SNAP_BAND_MM
     assert step_prepare.SYMMETRY_AXIS_FOR_PLANE is symmetry.SYMMETRY_AXIS_FOR_PLANE
 
@@ -51,8 +52,10 @@ def test_old_import_paths_name_the_same_objects():
 def test_tolerance_classes(diagonal):
     # exact: the design check's rule, max(1e-7, 2e-4 * max(diagonal, 1e-7)).
     assert TOLERANCES["exact"].resolve(diagonal) == max(1.0e-7, 2.0e-4 * max(diagonal, 1.0e-7))
-    # fitted: the CAD check's rule, 5e-4 * diagonal, no floor.
-    assert TOLERANCES["fitted"].resolve(diagonal) == 5.0e-4 * diagonal
+    # fitted: the one CAD mirror-matching rule, 1 % of the diagonal, no floor
+    # (5e-4 before 29 Nov 2026, now the residual above which WG notes it).
+    assert TOLERANCES["fitted"].resolve(diagonal) == 1.0e-2 * diagonal
+    assert CAD_MIRROR_NOTE_REL == 5.0e-4
 
 
 def _ellipse_grid(*, n_phi=64, n_axial=9, a=40.0, b=25.0, rotation_deg=0.0, phase=0.0):

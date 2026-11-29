@@ -39,9 +39,6 @@ DEFAULT_SYMMETRY_SNAP_BAND_MM = 1.0e-4
 #: cut plane: cut-plane vertices are snapped exactly onto the plane with this
 #: same band, so the reduced-mesh check only needs to absorb float noise.
 SYMMETRY_SNAP_TOLERANCE_MM = DEFAULT_SYMMETRY_SNAP_BAND_MM
-#: A model must reach this far (relative to its diagonal) across a plane on
-#: both sides before there is a half to remove.
-SPAN_TOLERANCE_REL = 1.0e-3
 DEFAULT_MAX_FAILURE_SAMPLES = 5
 
 ToleranceClass = Literal["exact", "fitted"]
@@ -62,12 +59,25 @@ class ToleranceSpec:
 
 
 #: The two tolerance classes (a project decision: keep two). ``exact`` is
-#: for geometry built from formulas (sampled design grids); ``fitted`` is for
-#: surfaces fitted or tessellated in CAD (imported OCC models).
+#: for geometry built from formulas (sampled design grids), and stays as it
+#: was so every saved design rebuilds identically. ``fitted`` is the ONE
+#: mirror-matching tolerance for models from CAD (imported OCC models, FEM
+#: region models): 1 % of the model's bounding diagonal
+#: (project decision, 29 Nov 2026). It is geometric slack only, so a
+#: tessellated or slightly glitched CAD model still counts as symmetric; it
+#: says nothing about acoustics, because the kept positive side is mirrored
+#: exactly. The same tolerance is the straddle span (a model must reach past
+#: it on both sides of a plane before there is a half to remove) and the
+#: one-sided small-feature check's reach (``step_prepare._FeatureEdges``).
 TOLERANCES: dict[str, ToleranceSpec] = {
     "exact": ToleranceSpec("exact", relative=2.0e-4, floor_mm=1.0e-7),
-    "fitted": ToleranceSpec("fitted", relative=5.0e-4, floor_mm=0.0),
+    "fitted": ToleranceSpec("fitted", relative=1.0e-2, floor_mm=0.0),
 }
+#: A CAD plane accepted with a measured residual above this share of the
+#: diagonal (the tolerance before 29 Nov 2026) passed only because of the
+#: wider slack: its verdict carries ``quiet_residual_step_units`` and WG shows
+#: a calm, non-blocking note with the measured residual.
+CAD_MIRROR_NOTE_REL = 5.0e-4
 
 
 @dataclass(frozen=True)
@@ -1101,6 +1111,7 @@ def native_symmetry_plane_for_quadrants(quadrants: Any) -> str | None:
 
 
 __all__ = [
+    "CAD_MIRROR_NOTE_REL",
     "DEFAULT_MAX_FAILURE_SAMPLES",
     "FAILURE_CAPPED",
     "FAILURE_INVERTED",
@@ -1119,7 +1130,6 @@ __all__ = [
     "PlaneSymmetryVerdict",
     "PLANE_FOR_SNAP_AXIS",
     "RingMirrorTarget",
-    "SPAN_TOLERANCE_REL",
     "SYMMETRY_AXIS_FOR_PLANE",
     "TOLERANCES",
     "ToleranceSpec",

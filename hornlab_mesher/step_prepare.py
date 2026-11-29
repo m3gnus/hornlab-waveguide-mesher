@@ -19,9 +19,9 @@ from ._lazy_gmsh import LazyGmsh
 # The mirror check itself lives in .symmetry; these names stay importable
 # from here for existing callers.
 from .symmetry import (
+    CAD_MIRROR_NOTE_REL,
     DEFAULT_MAX_FAILURE_SAMPLES,
     DEFAULT_SYMMETRY_SNAP_BAND_MM as DEFAULT_SYMMETRY_SNAP_BAND_MM,
-    SPAN_TOLERANCE_REL,
     SYMMETRY_AXIS_FOR_PLANE,
     TOLERANCES,
     MirrorMatches,
@@ -35,9 +35,17 @@ from .symmetry import (
 gmsh: Any = LazyGmsh(globals())
 
 
+#: The mirror test's tolerance: the one CAD mirror-matching policy
+#: (``symmetry.TOLERANCES["fitted"]``, also the straddle span).
 DEFAULT_AUTO_CUT_TOLERANCE_REL = TOLERANCES["fitted"].relative
 DEFAULT_AUTO_CUT_GRID = 7
-AUTO_CUT_SPAN_REL = SPAN_TOLERANCE_REL
+#: The cut's own geometric band, relative to the diagonal: how far a cut
+#: piece may lie from its parent's carrier (parentage and coverage claims),
+#: the hair a curve may poke past a plane, the band that aligns cut-boundary
+#: vertices and finds faces lying in a cut plane, and the forward
+#: tessellation's resolution. Not a mirror test: it stays at the value the cut
+#: has always used, so a plane accepted before is cut exactly as before.
+AUTO_CUT_BAND_REL = 5.0e-4
 AUTO_CUT_TRIM_NUDGE_REL = 1.0e-3
 AUTO_CUT_BOX_PAD_REL = 0.1
 AUTO_CUT_MAX_FAILURE_SAMPLES = DEFAULT_MAX_FAILURE_SAMPLES
@@ -2724,7 +2732,7 @@ def auto_cut_occ_geometry(
         box = gmsh.model.getBoundingBox(-1, -1)
         box_diagonal = float(np.linalg.norm(np.asarray(box[3:]) - np.asarray(box[:3])))
         face_index, trims = occ_face_index.build_face_index(
-            surfaces, diagonal=box_diagonal, tolerance=tolerance_rel * box_diagonal,
+            surfaces, diagonal=box_diagonal, tolerance=AUTO_CUT_BAND_REL * box_diagonal,
             nudge_rel=AUTO_CUT_TRIM_NUDGE_REL, trims={},
         )
     sampled = {
@@ -2767,9 +2775,10 @@ def auto_cut_occ_geometry(
     )
     diagonal = float(np.linalg.norm(np.asarray(sample_bbox[3:]) - sample_bbox[:3]))
     tolerance = replace(TOLERANCES["fitted"], relative=tolerance_rel).resolve(diagonal)
-    span_tolerance = AUTO_CUT_SPAN_REL * diagonal
+    cut_band = AUTO_CUT_BAND_REL * diagonal
+    quiet_residual = CAD_MIRROR_NOTE_REL * diagonal
     verdict_options = dict(samples=samples, roles=roles, bboxes=bboxes,
-                           tolerance=tolerance, span_tolerance=span_tolerance)
+                           tolerance=tolerance, span_tolerance=tolerance)
     if role_boundaries is not None:
         verdict_options["_role_boundaries"] = role_boundaries
     oracle: dict[str, dict[str, int]] = {}
@@ -2785,8 +2794,12 @@ def auto_cut_occ_geometry(
         tested[plane] = evaluate_occ_plane_symmetry(plane, **verdict_options, _stats=stats)
         if stats:
             oracle[plane] = stats
+    # Each tested verdict says up to which residual it is exact enough to
+    # pass quietly; an accepted plane measured above it passed only because
+    # of the CAD slack, and WG says so (with the measured residual).
     plane_reports = {
-        plane: known[plane] if plane in known else tested[plane].to_dict()
+        plane: known[plane] if plane in known
+        else {**tested[plane].to_dict(), "quiet_residual_step_units": quiet_residual}
         for plane in candidate_planes
     }
     accepted_planes = tuple(
@@ -2797,6 +2810,7 @@ def auto_cut_occ_geometry(
         "candidate_planes": list(candidate_planes),
         "tolerance_rel": float(tolerance_rel),
         "tolerance_step_units": float(tolerance),
+        "cut_band_step_units": float(cut_band),
         "model_diagonal_step_units": diagonal,
         "sample_grid": int(grid),
         **({"reused_verdict_planes": [p for p in candidate_planes if p in known]} if known else {}),
@@ -2811,7 +2825,7 @@ def auto_cut_occ_geometry(
         return OccAutoCutResult((), groups, {}, report)
     try:
         return _cut_accepted_planes(
-            groups, accepted_planes, report, tolerance=tolerance, grid=grid,
+            groups, accepted_planes, report, tolerance=cut_band, grid=grid,
             triangle_model=triangle_model, parent_samples=samples, face_index=face_index,
             solid_cut=solid_cut, shell_cut=shell_cut, fast_check=fast_check,
         )
