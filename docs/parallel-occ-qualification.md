@@ -82,6 +82,10 @@ legitimately differ between platforms):
 python scripts/qualify_parallel_occ.py --compare mac.rows.jsonl linux.rows.jsonl windows.rows.jsonl
 ```
 
+It compares the `serial-r0` rows each file shares (`DIFFERS` lines name the fields) and lists
+with `ONLY IN` the runs only some files have; give every machine the same inputs. A STEP model
+is keyed by its bytes, so a copy with other line endings counts as a different model.
+
 ## Enabling it
 
 Only after the kit passes on each platform's CI-equivalent machine with the gmsh and OCC

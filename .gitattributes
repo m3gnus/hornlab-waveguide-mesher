@@ -4,3 +4,7 @@ tests/fixtures/**/*.csv text eol=lf
 tests/fixtures/**/*.json text eol=lf
 tests/fixtures/**/*.md text eol=lf
 tests/fixtures/**/*.cfg text eol=lf
+# The parallel-OCC kit keys a STEP model by its bytes, so a CRLF checkout on
+# Windows would make the same fixture a different model in --compare.
+tests/fixtures/**/*.step text eol=lf
+tests/fixtures/**/*.stp text eol=lf

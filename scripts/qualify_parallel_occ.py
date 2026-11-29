@@ -404,7 +404,12 @@ def _compare_files(paths: list[str]) -> int:
         tables.append({(r["model"], r["variant"], r["shell"]): r for r in rows if r["setting"] == "serial-r0"})
     keys = set(tables[0]).intersection(*tables[1:])
     same = [k for k in keys if all(all(t[k].get(f) == tables[0][k].get(f) for f in COMPARED) for t in tables[1:])]
-    print(json.dumps({"common_runs": len(keys), "identical_across_files": len(same)}, indent=2))
+    print(json.dumps({"serial_runs": {path: len(t) for path, t in zip(paths, tables)},
+                      "common_runs": len(keys), "identical_across_files": len(same)}, indent=2))
+    # A run one file lacks is not compared; name it rather than drop it silently.
+    for path, table in zip(paths, tables):
+        for key in sorted(set(table) - keys):
+            print("ONLY IN", path, key)
     for key in sorted(set(keys) - set(same)):
         fields = sorted({f for t in tables[1:] for f in COMPARED if t[key].get(f) != tables[0][key].get(f)})
         print("DIFFERS", key, fields)
