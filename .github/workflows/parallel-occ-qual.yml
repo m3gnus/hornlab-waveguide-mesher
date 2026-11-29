@@ -1,0 +1,74 @@
+# TEMPORARY: runs the parallel-OCC qualification kit on Linux and Windows.
+# Lives only on the test/parallel-occ-qual-261129 branch and never lands on
+# dev or main; drop this commit when the branch is landed or deleted.
+#
+# Inputs are the built-in synthetic models plus the one STEP fixture in this
+# repository, so every platform (and the Mac run made locally) runs exactly
+# the same models. The private real-return corpus is never used here.
+# See docs/parallel-occ-qualification.md for reading the result.
+name: Parallel OCC qualification (temporary)
+
+on:
+  push:
+    branches: [test/parallel-occ-qual-261129]
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    name: Parallel OCC kit (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+          - os: windows-latest
+            platform: windows
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          # WG ships CPython 3.13 (its server/requirements-lock.txt), as ci.yml.
+          python-version: "3.13"
+
+      - name: Install the system libraries gmsh links against
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libglu1-mesa
+
+      - name: Install (WG-pinned dependencies)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -c .github/constraints-wg.txt -e ".[dev]"
+
+      - name: Show the resolved versions and CPUs
+        run: python -c "import gmsh, numpy, os, sys; print(sys.version); print('gmsh', gmsh.__version__, 'numpy', numpy.__version__, 'cpus', os.cpu_count())"
+
+      - name: Kit unit tests
+        run: python -m pytest tests/test_qualify_parallel_occ.py -v
+
+      - name: Run the kit
+        run: |
+          mkdir -p results
+          set +e
+          python scripts/qualify_parallel_occ.py --synthetic \
+            tests/fixtures/step_prepare/periodic-cylinder.step \
+            --threads 0,1,2,8 --cpus 1,2,4 --repeats 2 --shell both \
+            --out results/${{ matrix.platform }}.json > results/${{ matrix.platform }}.log 2>&1
+          code=$?
+          cat results/${{ matrix.platform }}.log
+          exit $code
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parallel-occ-${{ matrix.platform }}
+          path: results/
+          if-no-files-found: error
