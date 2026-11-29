@@ -49,7 +49,8 @@ from ._lazy_gmsh import LazyGmsh
 
 gmsh: Any = LazyGmsh(globals())
 
-#: Target chord error, as a fraction of the mirror tolerance.
+#: Target chord error, as a fraction of the tolerance the index is built at
+#: (the auto-cut builds it at its cut band, ``AUTO_CUT_BAND_REL``).
 DELTA_TARGET_FRACTION = 1.0
 #: Largest cell, as a fraction of the model diagonal.
 CELL_SIZE_REL = 1.0 / 48.0

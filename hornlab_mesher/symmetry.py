@@ -23,6 +23,7 @@ from __future__ import annotations
 from collections.abc import Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import math
+from types import MappingProxyType
 from typing import Any, Literal, Protocol
 
 import numpy as np
@@ -78,6 +79,12 @@ TOLERANCES: dict[str, ToleranceSpec] = {
 #: wider slack: its verdict carries ``quiet_residual_step_units`` and WG shows
 #: a calm, non-blocking note with the measured residual.
 CAD_MIRROR_NOTE_REL = 5.0e-4
+#: The CAD mirror rule before 29 Nov 2026 (symmetry rules up to v4): the
+#: tolerance and the straddle span, relative to the diagonal. Frozen history,
+#: never a live decision: only replays of cuts built under it use it (WG's
+#: historical file-mesh cut), so they reproduce their bytes.
+CAD_MIRROR_RULE_BEFORE_V5: Mapping[str, float] = MappingProxyType(
+    {"tolerance_rel": 5.0e-4, "span_rel": 1.0e-3})
 
 
 @dataclass(frozen=True)
@@ -1112,6 +1119,7 @@ def native_symmetry_plane_for_quadrants(quadrants: Any) -> str | None:
 
 __all__ = [
     "CAD_MIRROR_NOTE_REL",
+    "CAD_MIRROR_RULE_BEFORE_V5",
     "DEFAULT_MAX_FAILURE_SAMPLES",
     "FAILURE_CAPPED",
     "FAILURE_INVERTED",

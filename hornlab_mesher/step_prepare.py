@@ -543,7 +543,8 @@ class _FeatureEdges:
     not sharp, so a symmetric model with asymmetric face splits passes.
     """
 
-    def __init__(self, surfaces: Iterable[int], *, diagonal: float, tolerance: float) -> None:
+    def __init__(self, surfaces: Iterable[int], *, diagonal: float, tolerance: float,
+                 quiet: float = 0.0) -> None:
         selected = {int(surface) for surface in surfaces}
         self.faces = sorted(selected)
         self.face_boxes = np.asarray([gmsh.model.getBoundingBox(2, face) for face in self.faces],
@@ -559,6 +560,10 @@ class _FeatureEdges:
                 if dim == 1:
                     uses.setdefault(abs(int(curve)), []).append(surface)
         self.tolerance = float(tolerance)
+        # Matched edge samples report their distance (``check``) when it may
+        # be above ``quiet``: the polylines resolve to that finer scale.
+        self.quiet = float(quiet)
+        self.resolution = min(self.tolerance, self.quiet) if self.quiet > 0 else self.tolerance
         spacing = max(FEATURE_EDGE_SPACING_REL * diagonal, 1.0e-12)
         self.spacing = spacing
         points: list[np.ndarray] = []
@@ -617,7 +622,7 @@ class _FeatureEdges:
             mids = np.asarray(gmsh.model.getValue(
                 1, curve, (0.5 * (params[1:] + params[:-1])).tolist()), dtype=float).reshape(-1, 3)
             chord = float(np.max(np.linalg.norm(mids - 0.5 * (values[1:] + values[:-1]), axis=1)))
-            if chord <= 0.125 * self.tolerance:
+            if chord <= 0.125 * self.resolution:
                 break
         return values, 2.0 * chord
 
@@ -662,18 +667,34 @@ class _FeatureEdges:
         np.minimum.at(upper, pid, dist + self.segment_chord[sid])
         return lower, upper
 
-    def check(self, plane: str) -> tuple[int, list[dict[str, object]], int]:
-        """``(points tested, failure samples (first few), mismatches)``."""
+    def check(self, plane: str) -> tuple[int, list[dict[str, object]], int, float]:
+        """``(points tested, failure samples (first few), mismatches, residual)``.
+
+        ``residual`` is the largest exact distance from a matched sharp-edge
+        sample's mirror image to the nearest edge, counted only above the quiet
+        residual (-1.0 otherwise): a one-sided feature whose edges land on
+        other edges within the slack shows there.
+        """
         if not len(self.points):
-            return 0, [], 0
+            return 0, [], 0, -1.0
         axis = SYMMETRY_AXIS_FOR_PLANE[plane]
         mirrored = self.points.copy()
         mirrored[:, axis] *= -1
         tol = self.tolerance
         lower, upper = self._bounds(mirrored)
         matched = upper <= tol
+        distance = np.where(matched, upper, np.nan)
         for index in np.flatnonzero(~matched & (lower <= tol)):
-            matched[index] = self._exact(mirrored[index]) <= tol
+            distance[index] = self._exact(mirrored[index])
+            matched[index] = distance[index] <= tol
+        # Only an edge measured farther than the quiet residual from its match
+        # counts (the bound may overstate it, so it is measured): below that
+        # the face residual stands as it was.
+        edge_residual = -1.0
+        for index in np.flatnonzero(matched & (distance > self.quiet)):
+            exact = min(distance[index], self._exact(mirrored[index]))
+            if exact > self.quiet:
+                edge_residual = max(edge_residual, float(exact))
         # A sharp edge may mirror onto a crease inside one face (a C0 knot
         # in a spline): that is an edge in all but topology.
         for index in np.flatnonzero(~matched):
@@ -688,7 +709,7 @@ class _FeatureEdges:
             }
             for index in failed[:AUTO_CUT_MAX_FAILURE_SAMPLES]
         ]
-        return len(self.points), failures, len(failed)
+        return len(self.points), failures, len(failed), edge_residual
 
     def _on_crease(self, point: np.ndarray) -> bool:
         """Whether ``point`` lies within tolerance of a face (inside its trim)
@@ -1140,7 +1161,7 @@ def evaluate_occ_plane_symmetry(
     straddles = verdict.accepted or verdict.points_off_model or verdict.role_mismatches \
         or verdict.feature_mismatches
     if _feature_edges is not None and verdict.feature_mismatches is not None and straddles:
-        tested, edge_failures, edge_mismatches = _feature_edges.check(plane)
+        tested, edge_failures, edge_mismatches, edge_residual = _feature_edges.check(plane)
         mismatches = verdict.feature_mismatches + edge_mismatches
         room = AUTO_CUT_MAX_FAILURE_SAMPLES - len(verdict.failure_samples)
         verdict = replace(
@@ -1149,6 +1170,8 @@ def evaluate_occ_plane_symmetry(
             reason=(feature_mismatch_reason(mismatches)
                     if verdict.accepted and edge_mismatches else verdict.reason),
             feature_points_tested=int(verdict.feature_points_tested or 0) + tested,
+            # A sharp edge mirrored onto another edge is a residual too.
+            max_residual=max(verdict.max_residual, edge_residual),
             feature_mismatches=mismatches,
             failure_samples=verdict.failure_samples + tuple(edge_failures[:max(room, 0)]),
         )
@@ -2629,11 +2652,139 @@ def _cut_occ_geometry_to_positive_side(
     return mapping, undecided, stats
 
 
+@dataclass(frozen=True)
+class CadMirrorCheck:
+    """The one CAD mirror decision's result (``check_cad_mirror_planes``).
+
+    ``verdicts`` are ``PlaneSymmetryVerdict.to_dict()`` reports, each with its
+    ``quiet_residual_step_units``; ``face_index`` is the forward tessellation
+    when one was built (the auto-cut's cut reuses it); ``stats`` are the fast
+    check's per-plane counts.
+    """
+
+    samples: dict[int, np.ndarray]
+    diagonal: float
+    tolerance: float
+    quiet_residual: float
+    face_index: occ_face_index.FaceIndex | None
+    verdicts: dict[str, dict[str, Any]]
+    stats: dict[str, dict[str, int]]
+
+
+def check_cad_mirror_planes(
+    surfaces: Iterable[int],
+    roles: Mapping[int, str],
+    planes: Iterable[str],
+    *,
+    grid: int = DEFAULT_AUTO_CUT_GRID,
+    tolerance_rel: float = DEFAULT_AUTO_CUT_TOLERANCE_REL,
+    span_rel: float | None = None,
+    fast_check: bool = True,
+    feature_check: bool = True,
+    role_boundaries: "_OccTriangleRoleBoundaries | None" = None,
+    index_needed: bool = False,
+    index_diagonal: float | None = None,
+) -> CadMirrorCheck | None:
+    """The one mirror decision for a model from CAD, per plane.
+
+    Every caller that decides whether CAD geometry mirrors (the auto-cut, FEM
+    region models) goes through here, so each gets the same rule: the CAD
+    tolerance (``TOLERANCES["fitted"]``, ``tolerance_rel`` of the samples'
+    diagonal) as mirror slack and as straddle span (``span_rel`` overrides the
+    span, for replays of historical cuts only), the certified fast check, the
+    one-sided small-feature check (R1) and the quiet residual each verdict
+    carries (``CAD_MIRROR_NOTE_REL`` of the diagonal). ``roles`` names every
+    surface's caller role. None when no surface can be sampled.
+
+    ``fast_check=False`` is the exact-scan test oracle: every sample projected
+    by OCC, distance and roles only, with no small-feature check (R1 needs the
+    forward tessellation's normals). No production caller uses it; at the 1 %
+    tolerance it accepts one-sided features the live check refuses.
+    ``index_needed`` builds the forward tessellation even with no plane to
+    test (the cut reuses it); ``index_diagonal`` sizes it (default: the
+    surfaces' joint box).
+    """
+    surfaces = [int(surface) for surface in surfaces]
+    planes = list(planes)
+    trims: dict[int, Any] | None = None
+    face_index: occ_face_index.FaceIndex | None = None
+    # The general CAD path tessellates its faces for the mirror test first:
+    # the trim polygons, once they match OCC's area for a face, also answer
+    # the sampling's trim queries. Skipped when there is nothing to test and
+    # the cut would not use it.
+    if role_boundaries is None and fast_check and (planes or index_needed):
+        if index_diagonal is None:
+            boxes = np.asarray([gmsh.model.getBoundingBox(2, s) for s in surfaces], dtype=float)
+            index_diagonal = float(np.linalg.norm(boxes[:, 3:].max(0) - boxes[:, :3].min(0)))
+        face_index, trims = occ_face_index.build_face_index(
+            surfaces, diagonal=index_diagonal, tolerance=AUTO_CUT_BAND_REL * index_diagonal,
+            nudge_rel=AUTO_CUT_TRIM_NUDGE_REL, trims={},
+        )
+    sampled = {
+        surface: _sample_occ_surface(surface, grid=grid, trims=trims) for surface in surfaces
+    }
+    samples = {surface: points for surface, (points, _uv) in sampled.items() if len(points)}
+    if not samples:
+        return None
+    normals: dict[int, np.ndarray | None] | None = None
+    if face_index is not None and feature_check and planes:
+        normals = {}
+        for surface in samples:
+            uv = sampled[surface][1]
+            if uv is None:
+                normals[surface] = None
+                continue
+            try:
+                values = np.asarray(gmsh.model.getNormal(surface, uv.ravel().tolist()),
+                                    dtype=float).reshape(-1, 3)
+            except Exception:
+                normals[surface] = None
+                continue
+            lengths = np.linalg.norm(values, axis=1)
+            values = values / np.where(lengths > 0, lengths, 1.0)[:, None]
+            values[~(lengths > 0)] = np.nan
+            normals[surface] = values
+    bboxes = {
+        surface: tuple(float(value) for value in gmsh.model.getBoundingBox(2, surface))
+        for surface in samples
+    }
+    stacked = np.concatenate(list(samples.values()))
+    diagonal = float(np.linalg.norm(np.max(stacked, axis=0) - np.min(stacked, axis=0)))
+    tolerance = replace(TOLERANCES["fitted"], relative=tolerance_rel).resolve(diagonal)
+    quiet_residual = CAD_MIRROR_NOTE_REL * diagonal
+    span = tolerance if span_rel is None else float(span_rel) * diagonal
+    options: dict[str, Any] = dict(samples=samples, roles=dict(roles), bboxes=bboxes,
+                                   tolerance=tolerance, span_tolerance=span)
+    if role_boundaries is not None:
+        options["_role_boundaries"] = role_boundaries
+    if face_index is not None and planes:
+        options["_face_index"] = face_index
+        if normals is not None:
+            options["_normals"] = normals
+            options["_feature_edges"] = _FeatureEdges(
+                samples, diagonal=diagonal, tolerance=float(tolerance), quiet=quiet_residual)
+    verdicts: dict[str, dict[str, Any]] = {}
+    oracle: dict[str, dict[str, int]] = {}
+    for plane in planes:
+        stats: dict[str, int] = {}
+        verdict = evaluate_occ_plane_symmetry(plane, **options, _stats=stats)
+        # Up to which residual the verdict is exact enough to pass quietly:
+        # an accepted plane measured above it passed only because of the CAD
+        # slack, and WG says so (with the measured residual). A replay of a
+        # historical file cut strips this key (WG ``file_cut``).
+        verdicts[plane] = {**verdict.to_dict(), "quiet_residual_step_units": quiet_residual}
+        if stats:
+            oracle[plane] = stats
+    return CadMirrorCheck(samples, diagonal, float(tolerance), quiet_residual, face_index,
+                          verdicts, oracle)
+
+
 def auto_cut_occ_geometry(
     groups: Iterable[OccSurfaceGroup],
     *,
     grid: int = DEFAULT_AUTO_CUT_GRID,
     tolerance_rel: float = DEFAULT_AUTO_CUT_TOLERANCE_REL,
+    span_rel: float | None = None,
     planes: Iterable[str] | None = None,
     triangle_surface_mesh: bool = False,
     known_verdicts: Mapping[str, Mapping[str, Any]] | None = None,
@@ -2674,13 +2825,15 @@ def auto_cut_occ_geometry(
     builds what it built before. Faces that touch without shared
     topology always take the face-by-face cut, which glues them.
 
-    ``fast_check`` (the default on the general CAD path) decides most mirror
-    samples from a forward tessellation of the faces (``occ_face_index``)
-    and leaves the rest to OCC's exact projection; ``False`` projects every
-    sample with OCC, exactly as before stage 4b (a portable replay of an
-    older package rebuilds that way). ``feature_check`` (with
-    ``fast_check``) adds the one-sided small-feature check: mirrored samples
-    must land on faces facing the same way, and sharp edges on edges.
+    The mirror decision is :func:`check_cad_mirror_planes` (the one CAD
+    rule; ``tolerance_rel`` and ``span_rel`` as there). ``fast_check`` (the
+    default on the general CAD path) decides most mirror samples from a
+    forward tessellation of the faces (``occ_face_index``) and leaves the rest
+    to OCC's exact projection; ``False`` is the exact-scan test oracle, which
+    projects every sample with OCC and has no small-feature check, so no
+    production caller uses it. ``feature_check`` (with ``fast_check``) adds
+    the one-sided small-feature check: mirrored samples must land on faces
+    facing the same way, and sharp edges on edges.
 
     A cut that fails raises ``RuntimeError`` with ``accepted_planes`` (the
     planes the mirror test accepted and the cut was for) and ``report``.
@@ -2718,88 +2871,30 @@ def auto_cut_occ_geometry(
     triangle_model = _triangle_model(surfaces) if triangle_surface_mesh else None
     role_boundaries = (_OccTriangleRoleBoundaries(triangle_model, roles)
                        if triangle_model is not None else None)
-    # The general CAD path tessellates its faces for the mirror test first:
-    # the trim polygons, once they match OCC's area for a face, also answer
-    # the sampling's trim queries.
-    # Skipped when there is nothing to test and the cut would not use it.
-    trims: dict[int, Any] | None = None
-    face_index: occ_face_index.FaceIndex | None = None
     known = {str(plane): dict(verdict) for plane, verdict in (known_verdicts or {}).items()}
     untested = [plane for plane in candidate_planes if plane not in known]
     may_cut_solids = (solid_cut or shell_cut) and any(
         known[plane].get("accepted") for plane in candidate_planes if plane in known)
-    if triangle_model is None and fast_check and (untested or may_cut_solids):
-        box = gmsh.model.getBoundingBox(-1, -1)
-        box_diagonal = float(np.linalg.norm(np.asarray(box[3:]) - np.asarray(box[:3])))
-        face_index, trims = occ_face_index.build_face_index(
-            surfaces, diagonal=box_diagonal, tolerance=AUTO_CUT_BAND_REL * box_diagonal,
-            nudge_rel=AUTO_CUT_TRIM_NUDGE_REL, trims={},
-        )
-    sampled = {
-        surface: _sample_occ_surface(surface, grid=grid, trims=trims) for surface in surfaces
-    }
-    samples = {surface: points for surface, (points, _uv) in sampled.items() if len(points)}
-    normals: dict[int, np.ndarray | None] | None = None
-    if face_index is not None and feature_check and untested:
-        normals = {}
-        for surface in samples:
-            uv = sampled[surface][1]
-            if uv is None:
-                normals[surface] = None
-                continue
-            try:
-                values = np.asarray(gmsh.model.getNormal(surface, uv.ravel().tolist()),
-                                    dtype=float).reshape(-1, 3)
-            except Exception:
-                normals[surface] = None
-                continue
-            lengths = np.linalg.norm(values, axis=1)
-            values = values / np.where(lengths > 0, lengths, 1.0)[:, None]
-            values[~(lengths > 0)] = np.nan
-            normals[surface] = values
-    bboxes = {
-        surface: tuple(float(value) for value in gmsh.model.getBoundingBox(2, surface))
-        for surface in samples
-    }
-    if not samples:
+    box = gmsh.model.getBoundingBox(-1, -1)
+    check = check_cad_mirror_planes(
+        surfaces, roles, untested, grid=grid, tolerance_rel=tolerance_rel, span_rel=span_rel,
+        fast_check=fast_check, feature_check=feature_check, role_boundaries=role_boundaries,
+        index_needed=may_cut_solids,
+        index_diagonal=float(np.linalg.norm(np.asarray(box[3:]) - np.asarray(box[:3]))),
+    )
+    if check is None:
         report = {
             "mode": "auto-cut",
             "cut_planes": [],
             "note": "no sampleable selected surfaces; auto reduction skipped",
         }
         return OccAutoCutResult((), groups, {}, report)
-    stacked = np.concatenate(list(samples.values()))
-    sample_bbox = tuple(
-        float(value)
-        for value in (*np.min(stacked, axis=0), *np.max(stacked, axis=0))
-    )
-    diagonal = float(np.linalg.norm(np.asarray(sample_bbox[3:]) - sample_bbox[:3]))
-    tolerance = replace(TOLERANCES["fitted"], relative=tolerance_rel).resolve(diagonal)
+    samples, face_index, diagonal = check.samples, check.face_index, check.diagonal
+    tolerance = check.tolerance
     cut_band = AUTO_CUT_BAND_REL * diagonal
-    quiet_residual = CAD_MIRROR_NOTE_REL * diagonal
-    verdict_options = dict(samples=samples, roles=roles, bboxes=bboxes,
-                           tolerance=tolerance, span_tolerance=tolerance)
-    if role_boundaries is not None:
-        verdict_options["_role_boundaries"] = role_boundaries
-    oracle: dict[str, dict[str, int]] = {}
-    if face_index is not None and untested:
-        verdict_options["_face_index"] = face_index
-        if normals is not None:
-            verdict_options["_normals"] = normals
-            verdict_options["_feature_edges"] = _FeatureEdges(
-                samples, diagonal=diagonal, tolerance=float(tolerance))
-    tested = {}
-    for plane in untested:
-        stats: dict[str, int] = {}
-        tested[plane] = evaluate_occ_plane_symmetry(plane, **verdict_options, _stats=stats)
-        if stats:
-            oracle[plane] = stats
-    # Each tested verdict says up to which residual it is exact enough to
-    # pass quietly; an accepted plane measured above it passed only because
-    # of the CAD slack, and WG says so (with the measured residual).
+    oracle = check.stats
     plane_reports = {
-        plane: known[plane] if plane in known
-        else {**tested[plane].to_dict(), "quiet_residual_step_units": quiet_residual}
+        plane: known[plane] if plane in known else check.verdicts[plane]
         for plane in candidate_planes
     }
     accepted_planes = tuple(
@@ -2815,7 +2910,7 @@ def auto_cut_occ_geometry(
         "sample_grid": int(grid),
         **({"reused_verdict_planes": [p for p in candidate_planes if p in known]} if known else {}),
         "sampled_surfaces": len(samples),
-        "sample_points": int(len(stacked)),
+        "sample_points": int(sum(len(points) for points in samples.values())),
         "planes": plane_reports,
         "cut_planes": list(accepted_planes),
         **({"mirror_check_points": oracle} if oracle else {}),

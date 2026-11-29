@@ -559,22 +559,30 @@ def _ridge_sheet(height):
 
 
 @pytest.mark.parametrize("height", [0.3, 5.0])
-def test_a_narrow_spline_ridge_between_chord_probes_is_not_accepted(height):
+def test_a_narrow_spline_ridge_between_chord_probes_is_judged_like_the_exact_scan(height):
     """The chord error is measured, not proven: a hit on a curved face is
-    confirmed by OCC, so the hidden ridge is rejected like the exact scan.
-    The probe is sized for a 0.05 % tolerance (its sampled flank is ~3 such
-    tolerances off), so it runs at that tolerance: what it checks, the fast
-    path against the exact scan, does not depend on the CAD policy's value."""
+    confirmed by OCC, so by distance the fast check judges the hidden ridge
+    exactly as the exact scan does. At the 1 % CAD tolerance both accept it
+    by distance (the samples near the ridge are within the slack). The exact
+    scan is a test oracle with no small-feature check, so it accepts the 5 mm
+    ridge; the live check refuses it (R1, wrong-facing flank), and accepts the
+    0.3 mm one with a residual above the quiet residual (the note)."""
     verdicts = {}
-    for fast in (False, True):
+    for name, options in (("exact", dict(fast_check=False)),
+                          ("distance", dict(feature_check=False)), ("live", {})):
         with _session():
             _ridge_sheet(height)
-            result = auto_cut_occ_geometry(_one_role(), planes=("x0",), fast_check=fast,
-                                           tolerance_rel=5.0e-4)
-            verdicts[fast] = result.report["planes"]["x0"]
-    assert verdicts[False]["accepted"] is False
-    assert verdicts[True]["accepted"] is False
-    assert verdicts[True]["points_off_model"] == verdicts[False]["points_off_model"]
+            verdicts[name] = auto_cut_occ_geometry(
+                _one_role(), planes=("x0",), **options).report["planes"]["x0"]
+    exact, distance, live = verdicts["exact"], verdicts["distance"], verdicts["live"]
+    assert exact["accepted"] is distance["accepted"] is True
+    assert distance["points_off_model"] == exact["points_off_model"] == 0
+    assert distance["max_residual_step_units"] == pytest.approx(exact["max_residual_step_units"])
+    if height == 5.0:
+        assert live["accepted"] is False and live["feature_mismatches"] > 0
+    else:
+        assert live["accepted"] is True
+        assert live["max_residual_step_units"] > live["quiet_residual_step_units"]
 
 
 def test_a_crease_inside_one_face_mirrors_a_sharp_edge():
@@ -1686,13 +1694,63 @@ def test_the_cut_keeps_its_own_band_not_the_mirror_tolerance():
     assert step_prepare.AUTO_CUT_BAND_REL == 5.0e-4
 
 
-def test_a_tall_smooth_one_sided_ridge_is_refused_at_the_cad_tolerance():
-    """The hidden ridge (no edges) 5 mm tall on a 108 mm sheet: its sampled
-    flank is within the 1 % slack by distance, but faces the wrong way, so
-    the one-sided feature check still refuses it."""
+
+def test_a_one_sided_hole_near_a_bend_passes_at_the_cad_tolerance_with_its_residual():
+    """What the 1 % slack lets through (accepted, project decision 29 Nov
+    2026): the bend probe's 1.2 mm one-sided hole, about 1 mm from a 2 mm
+    bend on a 970 mm sheet, has rim edges within 1 % of the bend's own
+    boundary curves. It passes, and its residual is above the quiet residual,
+    so WG shows the note. (At 0.05 % it is refused:
+    ``test_a_one_sided_hole_on_a_tight_bend_is_rejected``.)"""
     with _session():
-        _ridge_sheet(5.0)
-        verdict = auto_cut_occ_geometry(_one_role(), planes=("x0",)).report["planes"]["x0"]
-    assert verdict["points_off_model"] == 0
-    assert verdict["accepted"] is False
-    assert verdict["feature_mismatches"] > 0
+        verdict = auto_cut_occ_geometry(_bent_sheet(2.0), planes=("x0",)).report["planes"]["x0"]
+    assert verdict["accepted"] is True
+    assert verdict["max_residual_step_units"] > verdict["quiet_residual_step_units"]
+
+
+def _box_with_boss():
+    occ = gmsh.model.occ
+    box = occ.addBox(-300.0, -200.0, 0.0, 600.0, 400.0, 200.0)
+    occ.fuse([(3, box)], [(3, occ.addBox(100.0, 50.0, 200.0, 40.0, 40.0, 5.0))])
+    occ.synchronize()
+
+
+def test_the_one_cad_mirror_decision_refuses_a_one_sided_boss_for_any_caller():
+    """A caller that only decides (a FEM region model, among other bodies in
+    the session) gets the same rule as the auto-cut: tolerance, span, R1 and
+    the quiet residual."""
+    with _session():
+        _box_with_boss()
+        region = [tag for _d, tag in gmsh.model.getEntities(2)]
+        gmsh.model.occ.addBox(1000.0, 0.0, 0.0, 10.0, 10.0, 10.0)   # another body
+        gmsh.model.occ.synchronize()
+        check = step_prepare.check_cad_mirror_planes(
+            region, {tag: "wall" for tag in region}, ("x0", "y0"))
+    assert check.tolerance == pytest.approx(1.0e-2 * check.diagonal)
+    assert check.quiet_residual == pytest.approx(5.0e-4 * check.diagonal)
+    for plane in ("x0", "y0"):
+        assert check.verdicts[plane]["accepted"] is False
+        assert check.verdicts[plane]["feature_mismatches"] > 0
+        assert check.verdicts[plane]["quiet_residual_step_units"] == check.quiet_residual
+
+
+def test_the_historical_rule_keeps_its_own_straddle_span():
+    """A replay of a cut built before step E uses the frozen rule, span
+    included: a box reaching 0.08 % past x = 0 does not straddle at its 1e-3
+    span, and is mirror-tested (and fails) at the 5e-4 one."""
+    from hornlab_mesher.symmetry import CAD_MIRROR_RULE_BEFORE_V5 as OLD
+
+    diagonal = math.sqrt(100.0 ** 2 + 60.0 ** 2 + 40.0 ** 2)
+    reach = 8.0e-4 * diagonal
+    reasons = {}
+    for span_rel in (OLD["span_rel"], None):
+        with _session():
+            gmsh.model.occ.addBox(-reach, -30.0, -20.0, 100.0, 60.0, 40.0)
+            gmsh.model.occ.synchronize()
+            verdict = auto_cut_occ_geometry(
+                _one_role(), planes=("x0",), tolerance_rel=OLD["tolerance_rel"],
+                span_rel=span_rel).report["planes"]["x0"]
+        assert verdict["accepted"] is False
+        reasons[span_rel] = verdict["reason"]
+    assert "does not straddle" in reasons[OLD["span_rel"]]
+    assert "does not straddle" not in reasons[None]
