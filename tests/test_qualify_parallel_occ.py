@@ -72,3 +72,19 @@ def test_a_cpu_limit_is_applied_on_linux():
         assert kit._limit_cpus(1) == 1
     finally:
         os.sched_setaffinity(0, before)
+
+
+def test_compare_names_runs_only_one_machine_has(tmp_path, capsys):
+    # A model one platform keyed differently (e.g. a STEP checked out with other
+    # line endings) must show up, not silently drop out of the comparison.
+    import json
+
+    kit = _kit()
+    mac, linux = tmp_path / "mac.rows.jsonl", tmp_path / "linux.rows.jsonl"
+    mac.write_text("".join(json.dumps(r) + "\n" for r in [
+        _row("serial-r0", False, **CUT), {**_row("serial-r0", False, **CUT), "model": "step:b"}]))
+    linux.write_text(json.dumps(_row("serial-r0", False, **CUT)) + "\n")
+    assert kit.main(["--compare", str(mac), str(linux)]) == 0
+    out = capsys.readouterr().out
+    assert '"common_runs": 1' in out and '"identical_across_files": 1' in out
+    assert "ONLY IN" in out and "step:b" in out and str(mac) in out
