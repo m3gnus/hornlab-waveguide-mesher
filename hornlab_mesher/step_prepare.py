@@ -574,7 +574,6 @@ class _FeatureEdges:
         role_points: list[np.ndarray] = []
         role_sample_groups: list[np.ndarray] = []
         role_group_ids: dict[frozenset[str], int] = {}
-        role_group_curves: dict[int, list[int]] = {}
         curve_role_groups: list[int] = []
         segments_a: list[np.ndarray] = []
         segments_b: list[np.ndarray] = []
@@ -605,7 +604,6 @@ class _FeatureEdges:
             role_group = 0
             if len(curve_roles) > 1:
                 role_group = role_group_ids.setdefault(curve_roles, len(role_group_ids) + 1)
-                role_group_curves.setdefault(role_group, []).append(curve)
             curve_role_groups.append(role_group)
             has_sharp = bool(np.any(sharp))
             if has_sharp or role_group > 0:
@@ -616,20 +614,13 @@ class _FeatureEdges:
                 if role_group > 0:
                     role_points.append(values)
                     role_sample_groups.append(np.full(len(values), role_group, dtype=int))
-        self.points = np.concatenate(points) if points else np.zeros((0, 3))
-        self.owners = owners
-        if len(self.points) > FEATURE_EDGE_MAX_SAMPLES:
-            keep = np.linspace(0, len(self.points) - 1, FEATURE_EDGE_MAX_SAMPLES).astype(int)
-            self.points = self.points[keep]
-            self.owners = [owners[i] for i in keep]
-        self.role_points = np.concatenate(role_points) if role_points else np.zeros((0, 3))
-        self.role_sample_groups = (
-            np.concatenate(role_sample_groups) if role_sample_groups else np.zeros(0, dtype=int)
-        )
-        if len(self.role_points) > FEATURE_EDGE_MAX_SAMPLES:
-            keep = np.linspace(0, len(self.role_points) - 1, FEATURE_EDGE_MAX_SAMPLES).astype(int)
-            self.role_points = self.role_points[keep]
-            self.role_sample_groups = self.role_sample_groups[keep]
+        self.points, owner_array = self._subsample(
+            np.concatenate(points) if points else np.zeros((0, 3)),
+            np.asarray(owners, dtype=int))
+        self.owners = [int(owner) for owner in owner_array]
+        self.role_points, self.role_sample_groups = self._subsample(
+            np.concatenate(role_points) if role_points else np.zeros((0, 3)),
+            np.concatenate(role_sample_groups) if role_sample_groups else np.zeros(0, dtype=int))
         self.a = np.concatenate(segments_a) if segments_a else np.zeros((0, 3))
         self.b = np.concatenate(segments_b) if segments_b else np.zeros((0, 3))
         self.segment_curve = np.concatenate([
@@ -639,8 +630,16 @@ class _FeatureEdges:
         self.segment_role_group = np.concatenate([
             np.full(len(a), group, dtype=int) for group, a in zip(curve_role_groups, segments_a)
         ]) if segments_a else np.zeros(0, dtype=int)
-        self.role_group_curves = role_group_curves
         self._tree = None
+
+    @staticmethod
+    def _subsample(points: np.ndarray, labels: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """At most ``FEATURE_EDGE_MAX_SAMPLES`` samples, evenly spread, each
+        with its label."""
+        if len(points) <= FEATURE_EDGE_MAX_SAMPLES:
+            return points, labels
+        keep = np.linspace(0, len(points) - 1, FEATURE_EDGE_MAX_SAMPLES).astype(int)
+        return points[keep], labels[keep]
 
     def _polyline(self, curve: int, t0: float, t1: float) -> tuple[np.ndarray, float]:
         if gmsh.model.getType(1, curve) == "Line":
@@ -716,11 +715,10 @@ class _FeatureEdges:
         """``(points tested, failure samples (first few), mismatches, residual)``.
 
         ``residual`` is the largest exact distance from a matched sharp-edge
-        sample's mirror image to the nearest edge, or from a role-boundary
-        sample's mirror image to the nearest role-boundary curve of the same
-        roles, counted only above the quiet residual (-1.0 otherwise).
-        Role-boundary samples affect only the residual, never mismatches or
-        ``points tested``.
+        sample's mirror image to the nearest edge, counted only above the quiet
+        residual (-1.0 otherwise): a one-sided feature whose edges land on
+        other edges within the slack shows there. Role boundaries are
+        measured separately (``role_residual``).
         """
         axis = SYMMETRY_AXIS_FOR_PLANE[plane]
         edge_residual = -1.0
@@ -758,15 +756,22 @@ class _FeatureEdges:
                 }
                 for index in failed[:AUTO_CUT_MAX_FAILURE_SAMPLES]
             ]
-        role_residual = self._role_boundary_residual(axis)
-        return len(self.points), failures, mismatches, max(edge_residual, role_residual)
+        return len(self.points), failures, mismatches, edge_residual
 
-    def _role_boundary_residual(self, axis: int) -> float:
-        """Largest exact distance from a mirrored role-boundary sample to the
-        nearest role-boundary curve of the same roles, counted only above the
-        quiet residual (-1.0 otherwise). Never refuses a plane."""
+    def role_residual(self, plane: str) -> float:
+        """The largest distance from a mirrored role-boundary sample (a curve
+        between faces of two different roles) to the nearest role-boundary
+        curve between the same two roles, counted only above the quiet
+        residual (-1.0 otherwise). Only the residual: it never refuses a
+        plane, and the caller asks only for an accepted one.
+
+        Within tolerance the distance is OCC's, to the nearby curves of that
+        pair; beyond it, the polyline distance to every curve of the pair
+        (finite and cheap; enough for the note).
+        """
         if not len(self.role_points):
             return -1.0
+        axis = SYMMETRY_AXIS_FOR_PLANE[plane]
         mirrored = self.role_points.copy()
         mirrored[:, axis] *= -1
         tol = self.tolerance
@@ -780,17 +785,16 @@ class _FeatureEdges:
         for index in np.flatnonzero(upper > self.quiet):
             point = mirrored[index]
             group = int(self.role_sample_groups[index])
+            mask = group_masks.get(group)
+            if mask is None:
+                mask = group_masks[group] = self.segment_role_group == group
             exact = math.inf
             if lower[index] <= tol:
-                mask = group_masks.get(group)
-                if mask is None:
-                    mask = self.segment_role_group == group
-                    group_masks[group] = mask
                 nearby = self._nearby_curves(point, mask=mask)
                 if nearby:
                     exact = self._exact(point, curves=nearby)
             if not (exact <= tol):
-                exact = self._exact(point, curves=self.role_group_curves[group])
+                exact = self._polyline_distance(point, mask)
             if math.isfinite(exact) and exact > self.quiet:
                 residual = max(residual, float(exact))
         return residual
@@ -865,6 +869,18 @@ class _FeatureEdges:
             else:
                 low, facing = middle, second
         return facing is not None and facing < limit
+
+    def _polyline_distance(self, point: np.ndarray, mask: np.ndarray) -> float:
+        """Distance from ``point`` to the nearest polyline segment in ``mask``."""
+        a, b = self.a[mask], self.b[mask]
+        if not len(a):
+            return math.inf
+        delta = b - a
+        length = np.einsum("ij,ij->i", delta, delta)
+        t = np.divide(np.einsum("ij,ij->i", point - a, delta), length,
+                      out=np.zeros(len(a)), where=length > 0)
+        nearest = a + np.clip(t, 0.0, 1.0)[:, None] * delta
+        return float(np.min(np.linalg.norm(nearest - point, axis=1)))
 
     def _nearby_curves(self, point: np.ndarray, mask: np.ndarray | None = None) -> list[int]:
         if not len(self.a):
@@ -1271,6 +1287,11 @@ def evaluate_occ_plane_symmetry(
         if _stats is not None:
             _stats["edge_points"] = tested
             _stats["edge_mismatches"] = edge_mismatches
+        if verdict.accepted:
+            # An offset outline between two roles is a residual too, measured
+            # only where it can raise the note: a refused plane keeps its own.
+            verdict = replace(verdict, max_residual=max(
+                verdict.max_residual, _feature_edges.role_residual(plane)))
     return verdict
 
 

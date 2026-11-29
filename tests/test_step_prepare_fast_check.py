@@ -1750,22 +1750,82 @@ def test_coplanar_role_boundary_offset_raises_residual_not_refusal(angle_deg, ex
             assert verdict["feature_points_tested"] == one_role.verdicts[plane]["feature_points_tested"]
 
 
-def test_coplanar_role_boundary_beyond_tolerance_gives_finite_residual_without_feature_mismatch():
-    """When a role boundary mirrors farther than tolerance from every matching
-    role boundary, refusal stays with the face samples (no feature mismatch)
-    and the residual is still finite and above tolerance."""
+def _without_role_residual(monkeypatch):
+    """The verdicts as before role boundaries were measured (base behaviour)."""
+    monkeypatch.setattr(step_prepare._FeatureEdges, "role_residual", lambda self, plane: -1.0)
+
+
+def test_a_refused_plane_keeps_its_residual_and_the_outline_beyond_tolerance_stays_finite(monkeypatch):
+    """At 20 degrees the outline is offset beyond the tolerance: the face
+    samples refuse both planes (no feature mismatch), and a refused plane's
+    verdict, residual included, is exactly what it was before role
+    boundaries were measured (no note, no outline distance reported as a
+    miss). Measured directly, that outline offset is finite and above the
+    tolerance."""
 
     with _session():
         faces, roles = _box_with_rotated_source_ellipse(20.0)
         check = step_prepare.check_cad_mirror_planes(faces, roles, ("x0", "y0"))
-    assert check is not None
+        edges = step_prepare._FeatureEdges(
+            check.samples, diagonal=check.diagonal, tolerance=check.tolerance,
+            quiet=check.quiet_residual, roles=roles)
+        outline = {plane: edges.role_residual(plane) for plane in ("x0", "y0")}
+        with monkeypatch.context() as patch:
+            _without_role_residual(patch)
+            before = step_prepare.check_cad_mirror_planes(faces, roles, ("x0", "y0"))
     for plane in ("x0", "y0"):
         verdict = check.verdicts[plane]
         assert verdict["accepted"] is False
         assert verdict["role_mismatches"] > 0
         assert verdict["feature_mismatches"] == 0
-        assert math.isfinite(verdict["max_residual_step_units"])
-        assert verdict["max_residual_step_units"] > verdict["tolerance_step_units"]
+        assert verdict == before.verdicts[plane]
+        assert verdict["max_residual_step_units"] <= verdict["quiet_residual_step_units"]
+        assert math.isfinite(outline[plane])
+        assert outline[plane] > check.tolerance
+
+
+def _box_with_two_sources_and_a_source_boss():
+    """Two different sources on the top face at y = +-100 (each its own
+    mirror image in x0, each other's in y0), and a centred cylinder boss whose
+    top is a third source: its outline is a sharp role boundary."""
+    occ = gmsh.model.occ
+    box = occ.addBox(-300.0, -200.0, 0.0, 600.0, 400.0, 200.0)
+    boss = occ.addCylinder(0.0, 0.0, 200.0, 0.0, 0.0, 10.0, 30.0)
+    body, _ = occ.fuse([(3, box)], [(3, boss)])
+    discs = [occ.addDisk(0.0, y, 200.0, 20.0, 20.0) for y in (100.0, -100.0)]
+    occ.fragment(body, [(2, disc) for disc in discs])
+    occ.synchronize()
+    faces = [tag for _dim, tag in gmsh.model.getEntities(2)]
+    roles = {}
+    for tag in faces:
+        x0, y0, z0, x1, y1, z1 = gmsh.model.getBoundingBox(2, tag)
+        if abs(z0 - 210.0) < 1.0e-3 and abs(z1 - 210.0) < 1.0e-3:
+            roles[tag] = "lf"
+        elif abs(z0 - 200.0) < 1.0e-3 and abs(z1 - 200.0) < 1.0e-3 and x1 - x0 < 50.0:
+            roles[tag] = "hf" if y0 > 0.0 else "mf"
+        else:
+            roles[tag] = "rigid"
+    assert sorted(roles.values()).count("rigid") == len(faces) - 3
+    return faces, roles
+
+
+def test_role_boundaries_change_no_verdict_of_a_symmetric_multi_source_model(monkeypatch):
+    """Two sources and a source boss with a sharp outline: every verdict key,
+    the residual included, is the same as before role boundaries were
+    measured. x0 mirrors every role onto itself; y0 swaps the two sources and
+    is refused."""
+
+    with _session():
+        faces, roles = _box_with_two_sources_and_a_source_boss()
+        check = step_prepare.check_cad_mirror_planes(faces, roles, ("x0", "y0"))
+        with monkeypatch.context() as patch:
+            _without_role_residual(patch)
+            before = step_prepare.check_cad_mirror_planes(faces, roles, ("x0", "y0"))
+    assert check.verdicts["x0"]["accepted"] is True
+    assert check.verdicts["x0"]["max_residual_step_units"] <= check.quiet_residual
+    assert check.verdicts["y0"]["accepted"] is False
+    assert check.verdicts["y0"]["role_mismatches"] > 0
+    assert check.verdicts == before.verdicts
 
 
 def test_a_one_sided_hole_near_a_bend_passes_at_the_cad_tolerance_with_its_residual():
