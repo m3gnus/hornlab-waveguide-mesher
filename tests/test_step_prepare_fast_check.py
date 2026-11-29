@@ -1694,6 +1694,79 @@ def test_the_cut_keeps_its_own_band_not_the_mirror_tolerance():
     assert step_prepare.AUTO_CUT_BAND_REL == 5.0e-4
 
 
+def _box_with_rotated_source_ellipse(angle_deg: float) -> tuple[list[int], dict[int, str]]:
+    """A 600 x 400 x 200 mm box whose top face (z = 200) is split by a
+    centred 40 x 20 mm elliptical source disc rotated by ``angle_deg``."""
+    occ = gmsh.model.occ
+    box = occ.addBox(-300.0, -200.0, 0.0, 600.0, 400.0, 200.0)
+    disk = occ.addDisk(0.0, 0.0, 200.0, 40.0, 20.0)
+    if angle_deg:
+        occ.rotate([(2, disk)], 0.0, 0.0, 200.0, 0.0, 0.0, 1.0, math.radians(angle_deg))
+    occ.fragment([(3, box)], [(2, disk)])
+    occ.synchronize()
+    faces = [tag for _dim, tag in gmsh.model.getEntities(2)]
+    top_faces = [
+        tag for tag in faces
+        if abs(gmsh.model.getBoundingBox(2, tag)[2] - 200.0) < 1.0e-3
+        and abs(gmsh.model.getBoundingBox(2, tag)[5] - 200.0) < 1.0e-3
+    ]
+    assert len(top_faces) == 2
+
+    def _xy_area(tag: int) -> float:
+        x0, y0, _z0, x1, y1, _z1 = gmsh.model.getBoundingBox(2, tag)
+        return (x1 - x0) * (y1 - y0)
+
+    source = min(top_faces, key=_xy_area)
+    roles = {tag: ("source" if tag == source else "rigid") for tag in faces}
+    return faces, roles
+
+
+@pytest.mark.parametrize("angle_deg, expect_note", [(0.0, False), (3.0, True)])
+def test_coplanar_role_boundary_offset_raises_residual_not_refusal(angle_deg, expect_note):
+    """A coplanar source outline rotated slightly off the symmetry planes stays
+    accepted with zero feature mismatches, while its role-boundary offset shows
+    up in ``max_residual_step_units`` above the quiet residual."""
+
+    with _session():
+        faces, roles = _box_with_rotated_source_ellipse(angle_deg)
+        check = step_prepare.check_cad_mirror_planes(faces, roles, ("x0", "y0"))
+        one_role = (
+            step_prepare.check_cad_mirror_planes(
+                faces, {tag: "rigid" for tag in faces}, ("x0", "y0"))
+            if not expect_note
+            else None
+        )
+    assert check is not None
+    for plane in ("x0", "y0"):
+        verdict = check.verdicts[plane]
+        assert verdict["accepted"] is True
+        assert verdict["feature_mismatches"] == 0
+        if expect_note:
+            assert verdict["quiet_residual_step_units"] < verdict["max_residual_step_units"]
+            assert verdict["max_residual_step_units"] < verdict["tolerance_step_units"]
+        else:
+            assert verdict["max_residual_step_units"] <= verdict["quiet_residual_step_units"]
+            assert one_role is not None
+            assert verdict["feature_points_tested"] == one_role.verdicts[plane]["feature_points_tested"]
+
+
+def test_coplanar_role_boundary_beyond_tolerance_gives_finite_residual_without_feature_mismatch():
+    """When a role boundary mirrors farther than tolerance from every matching
+    role boundary, refusal stays with the face samples (no feature mismatch)
+    and the residual is still finite and above tolerance."""
+
+    with _session():
+        faces, roles = _box_with_rotated_source_ellipse(20.0)
+        check = step_prepare.check_cad_mirror_planes(faces, roles, ("x0", "y0"))
+    assert check is not None
+    for plane in ("x0", "y0"):
+        verdict = check.verdicts[plane]
+        assert verdict["accepted"] is False
+        assert verdict["role_mismatches"] > 0
+        assert verdict["feature_mismatches"] == 0
+        assert math.isfinite(verdict["max_residual_step_units"])
+        assert verdict["max_residual_step_units"] > verdict["tolerance_step_units"]
+
 
 def test_a_one_sided_hole_near_a_bend_passes_at_the_cad_tolerance_with_its_residual():
     """What the 1 % slack lets through (accepted, project decision 29 Nov

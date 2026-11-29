@@ -541,10 +541,13 @@ class _FeatureEdges:
     or boss on one side has sharp edges whose mirror images lie in the middle
     of a face. Seams, splits within one smooth surface and tangent edges are
     not sharp, so a symmetric model with asymmetric face splits passes.
+    When ``roles`` are given, curves shared by faces of different roles (role
+    boundaries) are also sampled and measured against matching role boundaries
+    for the residual only.
     """
 
     def __init__(self, surfaces: Iterable[int], *, diagonal: float, tolerance: float,
-                 quiet: float = 0.0) -> None:
+                 quiet: float = 0.0, roles: Mapping[int, str] | None = None) -> None:
         selected = {int(surface) for surface in surfaces}
         self.faces = sorted(selected)
         self.face_boxes = np.asarray([gmsh.model.getBoundingBox(2, face) for face in self.faces],
@@ -568,6 +571,11 @@ class _FeatureEdges:
         self.spacing = spacing
         points: list[np.ndarray] = []
         owners: list[int] = []
+        role_points: list[np.ndarray] = []
+        role_sample_groups: list[np.ndarray] = []
+        role_group_ids: dict[frozenset[str], int] = {}
+        role_group_curves: dict[int, list[int]] = {}
+        curve_role_groups: list[int] = []
         segments_a: list[np.ndarray] = []
         segments_b: list[np.ndarray] = []
         chords: list[np.ndarray] = []
@@ -589,22 +597,49 @@ class _FeatureEdges:
             count = int(max(FEATURE_EDGE_MIN_SAMPLES, min(200, math.ceil(length / spacing))))
             params = t0 + (np.arange(count) + 0.5) * (t1 - t0) / count
             sharp = self._sharp(curve, faces, params)
-            if np.any(sharp):
+            curve_roles = (
+                frozenset(roles[face] for face in set(faces) if face in roles)
+                if roles is not None
+                else frozenset()
+            )
+            role_group = 0
+            if len(curve_roles) > 1:
+                role_group = role_group_ids.setdefault(curve_roles, len(role_group_ids) + 1)
+                role_group_curves.setdefault(role_group, []).append(curve)
+            curve_role_groups.append(role_group)
+            has_sharp = bool(np.any(sharp))
+            if has_sharp or role_group > 0:
                 values = np.asarray(gmsh.model.getValue(1, curve, params.tolist()), dtype=float).reshape(-1, 3)
-                points.append(values[sharp])
-                owners.extend([curve] * int(np.count_nonzero(sharp)))
+                if has_sharp:
+                    points.append(values[sharp])
+                    owners.extend([curve] * int(np.count_nonzero(sharp)))
+                if role_group > 0:
+                    role_points.append(values)
+                    role_sample_groups.append(np.full(len(values), role_group, dtype=int))
         self.points = np.concatenate(points) if points else np.zeros((0, 3))
         self.owners = owners
         if len(self.points) > FEATURE_EDGE_MAX_SAMPLES:
             keep = np.linspace(0, len(self.points) - 1, FEATURE_EDGE_MAX_SAMPLES).astype(int)
             self.points = self.points[keep]
             self.owners = [owners[i] for i in keep]
+        self.role_points = np.concatenate(role_points) if role_points else np.zeros((0, 3))
+        self.role_sample_groups = (
+            np.concatenate(role_sample_groups) if role_sample_groups else np.zeros(0, dtype=int)
+        )
+        if len(self.role_points) > FEATURE_EDGE_MAX_SAMPLES:
+            keep = np.linspace(0, len(self.role_points) - 1, FEATURE_EDGE_MAX_SAMPLES).astype(int)
+            self.role_points = self.role_points[keep]
+            self.role_sample_groups = self.role_sample_groups[keep]
         self.a = np.concatenate(segments_a) if segments_a else np.zeros((0, 3))
         self.b = np.concatenate(segments_b) if segments_b else np.zeros((0, 3))
         self.segment_curve = np.concatenate([
             np.full(len(a), curve) for curve, a in zip(self.curves, segments_a)
         ]) if segments_a else np.zeros(0, dtype=int)
         self.segment_chord = np.concatenate(chords) if chords else np.zeros(0)
+        self.segment_role_group = np.concatenate([
+            np.full(len(a), group, dtype=int) for group, a in zip(curve_role_groups, segments_a)
+        ]) if segments_a else np.zeros(0, dtype=int)
+        self.role_group_curves = role_group_curves
         self._tree = None
 
     def _polyline(self, curve: int, t0: float, t1: float) -> tuple[np.ndarray, float]:
@@ -650,9 +685,16 @@ class _FeatureEdges:
         # A pole or apex has no normal: no claim there.
         return sound & (facing < math.cos(math.radians(FEATURE_EDGE_ANGLE_DEG)))
 
-    def _bounds(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def _bounds(
+        self,
+        points: np.ndarray,
+        *,
+        sample_groups: np.ndarray | None = None,
+        segment_groups: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
         """Per point: the least lower and upper bound of its distance to any
-        edge, from the polylines and each curve's own chord error."""
+        edge (or any edge in the same group), from the polylines and each
+        curve's own chord error."""
         lower = np.full(len(points), np.inf)
         upper = np.full(len(points), np.inf)
         if not len(self.a) or not len(points):
@@ -663,6 +705,9 @@ class _FeatureEdges:
             self._tree = cKDTree(0.5 * (self.a + self.b))
         pid, sid, dist = occ_face_index.segment_pairs(
             points, self.a, self.b, self.tolerance + float(np.max(self.segment_chord)), self._tree)
+        if sample_groups is not None and segment_groups is not None:
+            keep = segment_groups[sid] == sample_groups[pid]
+            pid, sid, dist = pid[keep], sid[keep], dist[keep]
         np.minimum.at(lower, pid, dist - self.segment_chord[sid])
         np.minimum.at(upper, pid, dist + self.segment_chord[sid])
         return lower, upper
@@ -671,45 +716,84 @@ class _FeatureEdges:
         """``(points tested, failure samples (first few), mismatches, residual)``.
 
         ``residual`` is the largest exact distance from a matched sharp-edge
-        sample's mirror image to the nearest edge, counted only above the quiet
-        residual (-1.0 otherwise): a one-sided feature whose edges land on
-        other edges within the slack shows there.
+        sample's mirror image to the nearest edge, or from a role-boundary
+        sample's mirror image to the nearest role-boundary curve of the same
+        roles, counted only above the quiet residual (-1.0 otherwise).
+        Role-boundary samples affect only the residual, never mismatches or
+        ``points tested``.
         """
-        if not len(self.points):
-            return 0, [], 0, -1.0
         axis = SYMMETRY_AXIS_FOR_PLANE[plane]
-        mirrored = self.points.copy()
+        edge_residual = -1.0
+        failures: list[dict[str, object]] = []
+        mismatches = 0
+        if len(self.points):
+            mirrored = self.points.copy()
+            mirrored[:, axis] *= -1
+            tol = self.tolerance
+            lower, upper = self._bounds(mirrored)
+            matched = upper <= tol
+            distance = np.where(matched, upper, np.nan)
+            for index in np.flatnonzero(~matched & (lower <= tol)):
+                distance[index] = self._exact(mirrored[index])
+                matched[index] = distance[index] <= tol
+            # Only an edge measured farther than the quiet residual from its match
+            # counts (the bound may overstate it, so it is measured): below that
+            # the face residual stands as it was.
+            for index in np.flatnonzero(matched & (distance > self.quiet)):
+                exact = min(distance[index], self._exact(mirrored[index]))
+                if exact > self.quiet:
+                    edge_residual = max(edge_residual, float(exact))
+            # A sharp edge may mirror onto a crease inside one face (a C0 knot
+            # in a spline): that is an edge in all but topology.
+            for index in np.flatnonzero(~matched):
+                matched[index] = self._on_crease(mirrored[index])
+            failed = np.flatnonzero(~matched)
+            mismatches = len(failed)
+            failures = [
+                {
+                    "kind": "edge_mismatch",
+                    "curve": int(self.owners[index]),
+                    "point_step_units": [float(value) for value in self.points[index]],
+                    "mirrored_point_step_units": [float(value) for value in mirrored[index]],
+                }
+                for index in failed[:AUTO_CUT_MAX_FAILURE_SAMPLES]
+            ]
+        role_residual = self._role_boundary_residual(axis)
+        return len(self.points), failures, mismatches, max(edge_residual, role_residual)
+
+    def _role_boundary_residual(self, axis: int) -> float:
+        """Largest exact distance from a mirrored role-boundary sample to the
+        nearest role-boundary curve of the same roles, counted only above the
+        quiet residual (-1.0 otherwise). Never refuses a plane."""
+        if not len(self.role_points):
+            return -1.0
+        mirrored = self.role_points.copy()
         mirrored[:, axis] *= -1
         tol = self.tolerance
-        lower, upper = self._bounds(mirrored)
-        matched = upper <= tol
-        distance = np.where(matched, upper, np.nan)
-        for index in np.flatnonzero(~matched & (lower <= tol)):
-            distance[index] = self._exact(mirrored[index])
-            matched[index] = distance[index] <= tol
-        # Only an edge measured farther than the quiet residual from its match
-        # counts (the bound may overstate it, so it is measured): below that
-        # the face residual stands as it was.
-        edge_residual = -1.0
-        for index in np.flatnonzero(matched & (distance > self.quiet)):
-            exact = min(distance[index], self._exact(mirrored[index]))
-            if exact > self.quiet:
-                edge_residual = max(edge_residual, float(exact))
-        # A sharp edge may mirror onto a crease inside one face (a C0 knot
-        # in a spline): that is an edge in all but topology.
-        for index in np.flatnonzero(~matched):
-            matched[index] = self._on_crease(mirrored[index])
-        failed = np.flatnonzero(~matched)
-        failures = [
-            {
-                "kind": "edge_mismatch",
-                "curve": int(self.owners[index]),
-                "point_step_units": [float(value) for value in self.points[index]],
-                "mirrored_point_step_units": [float(value) for value in mirrored[index]],
-            }
-            for index in failed[:AUTO_CUT_MAX_FAILURE_SAMPLES]
-        ]
-        return len(self.points), failures, len(failed), edge_residual
+        lower, upper = self._bounds(
+            mirrored,
+            sample_groups=self.role_sample_groups,
+            segment_groups=self.segment_role_group,
+        )
+        residual = -1.0
+        group_masks: dict[int, np.ndarray] = {}
+        for index in np.flatnonzero(upper > self.quiet):
+            point = mirrored[index]
+            group = int(self.role_sample_groups[index])
+            exact = math.inf
+            if lower[index] <= tol:
+                mask = group_masks.get(group)
+                if mask is None:
+                    mask = self.segment_role_group == group
+                    group_masks[group] = mask
+                nearby = self._nearby_curves(point, mask=mask)
+                if nearby:
+                    exact = self._exact(point, curves=nearby)
+            if not (exact <= tol):
+                exact = self._exact(point, curves=self.role_group_curves[group])
+            if math.isfinite(exact) and exact > self.quiet:
+                residual = max(residual, float(exact))
+        return residual
 
     def _on_crease(self, point: np.ndarray) -> bool:
         """Whether ``point`` lies within tolerance of a face (inside its trim)
@@ -782,13 +866,22 @@ class _FeatureEdges:
                 low, facing = middle, second
         return facing is not None and facing < limit
 
-    def _exact(self, point: np.ndarray) -> float:
-        """OCC's distance from ``point`` to the nearest edge (its projection is
-        bounded to each edge); ``0.0`` -- no claim -- if OCC cannot answer."""
+    def _nearby_curves(self, point: np.ndarray, mask: np.ndarray | None = None) -> list[int]:
+        if not len(self.a):
+            return []
         reach = (self.tolerance + float(np.max(self.segment_chord))) * (1.0 + 1e-9)
         rel = np.linalg.norm(0.5 * (self.a + self.b) - point, axis=1)
         half = 0.5 * np.linalg.norm(self.b - self.a, axis=1)
-        curves = sorted({int(self.segment_curve[i]) for i in np.flatnonzero(rel - half <= reach)})
+        near = rel - half <= reach
+        if mask is not None:
+            near &= mask
+        return sorted({int(self.segment_curve[i]) for i in np.flatnonzero(near)})
+
+    def _exact(self, point: np.ndarray, *, curves: Iterable[int] | None = None) -> float:
+        """OCC's distance from ``point`` to the nearest edge (its projection is
+        bounded to each edge); ``0.0`` -- no claim -- if OCC cannot answer."""
+        if curves is None:
+            curves = self._nearby_curves(point)
         best = math.inf
         for curve in curves:
             try:
@@ -2762,7 +2855,8 @@ def check_cad_mirror_planes(
         if normals is not None:
             options["_normals"] = normals
             options["_feature_edges"] = _FeatureEdges(
-                samples, diagonal=diagonal, tolerance=float(tolerance), quiet=quiet_residual)
+                samples, diagonal=diagonal, tolerance=float(tolerance), quiet=quiet_residual,
+                roles=roles)
     verdicts: dict[str, dict[str, Any]] = {}
     oracle: dict[str, dict[str, int]] = {}
     for plane in planes:
