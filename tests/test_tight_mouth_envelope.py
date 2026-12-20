@@ -312,13 +312,43 @@ def test_wglink_export_carries_a_certified_envelope(config, wall, tmp_path, monk
     assert _identity(resolve_geometry(config).geometry) == identity
 
 
+@pytest.mark.parametrize('config', [ROSSE, corner_config()], ids=['R-OSSE', 'corner-FREEFORM'])
+def test_envelope_survives_copy_without_changing_design_identity(config):
+    import copy
+    import dataclasses
+    import pickle
+    from hornlab_mesher.config_builder import resolve_geometry
+    from hornlab_mesher.offset_envelope import has_outer_envelope
+
+    geometry = resolve_geometry(config).geometry
+    assert has_outer_envelope(geometry)
+    # A replacement may have a different outer grid. Only its builder can
+    # certify that it should inherit the marker.
+    unmarked = dataclasses.replace(geometry)
+    assert not has_outer_envelope(unmarked)
+    identity = _identity(unmarked)
+    for source in (geometry, unmarked):
+        clones = [copy.copy(source), copy.deepcopy(source)]
+        # FREEFORM uses a dynamic subclass with a read-only recipe and has
+        # never supported pickle. Round-trip the ordinary point grid.
+        if config is ROSSE:
+            clones.append(pickle.loads(pickle.dumps(source)))
+        for clone in clones:
+            assert has_outer_envelope(clone) is (source is geometry)
+            assert _identity(clone) == identity
+            for key in ('inner_points', 'outer_points'):
+                np.testing.assert_array_equal(getattr(clone, key), getattr(geometry, key))
+
+
 def test_wglink_grid_carries_the_envelope_the_step_writes(tmp_path, monkeypatch):
     # Bundle format 1.2 writes no STEP, but Fusion lofts the grid, so the grid
     # must still carry the rebuilt wall a STEP export of the same geometry
     # certifies. WG's default 5 mm wall measures short and is rebuilt.
+    import copy
     import hornlab_mesher.cad as cad
     from hornlab_mesher import write_wglink
     from hornlab_mesher.config_builder import resolve_geometry
+    from hornlab_mesher.offset_envelope import has_outer_envelope
 
     geometry = resolve_geometry({**ROSSE, 'mesh': {'wall_thickness_mm': 5}}).geometry
     seen = []
@@ -326,6 +356,7 @@ def test_wglink_grid_carries_the_envelope_the_step_writes(tmp_path, monkeypatch)
 
     def recording(variant, *args, **kwargs):
         result = real(variant, *args, **kwargs)
+        assert has_outer_envelope(variant)
         seen.append((np.asarray(variant.outer_points).copy(), kwargs.get('stop')))
         return result
 
@@ -333,6 +364,9 @@ def test_wglink_grid_carries_the_envelope_the_step_writes(tmp_path, monkeypatch)
     cad.write_step(geometry, tmp_path / 'horn.step')
     step_outer, stop = seen[-1]
     assert stop is None
+    seen.clear()
+    cad.write_step(copy.deepcopy(geometry), tmp_path / 'copy.step')
+    np.testing.assert_array_equal(seen[-1][0], step_outer)
     for verify_solid, expected in ((True, 'solid'), (False, 'certificate')):
         seen.clear()
         product = write_wglink(geometry, tmp_path / f'horn-{verify_solid}.wglink',
@@ -433,3 +467,21 @@ def test_curled_envelope_refuses_stations_inside_the_wall(meridian, radius, side
     raw = inner + radius * np.vstack((normal, normal[-1:]))
     with pytest.raises(ValueError, match='inside the wall'):
         _curled_meridian_envelope(inner, raw, radius)
+
+
+def test_automatic_surface_fit_retry_retains_outer_envelope(monkeypatch, tmp_path):
+    from hornlab_mesher import config_builder
+    from hornlab_mesher.offset_envelope import has_outer_envelope
+
+    attempts = []
+
+    def fail_fit(geometry, *args, **kwargs):
+        attempts.append((geometry.surface_fit, has_outer_envelope(geometry)))
+        error = config_builder.MesherError('simulated fit failure')
+        error._surface_fit_failure = True
+        raise error
+
+    monkeypatch.setattr(config_builder, 'build_mesh_with_info', fail_fit)
+    with pytest.raises(config_builder.MesherError, match='simulated fit failure'):
+        build_from_config(ROSSE, tmp_path / 'retry.msh')
+    assert attempts == [('interpolate', True), ('approximate', True)]

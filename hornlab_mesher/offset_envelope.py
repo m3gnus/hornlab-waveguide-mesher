@@ -8,7 +8,6 @@ import contextvars
 import dataclasses
 import hashlib
 import threading
-import weakref
 
 import numpy as np
 
@@ -917,21 +916,15 @@ def exterior_outer_offset(inner, outer, wall, *, full_circle, label="FREEFORM",
     return candidate, True
 
 
-# Geometries whose outer grid is an envelope, recorded when they are resolved.
-# Not a dataclass field: a geometry's identity hash (its fields) stays the
-# same whatever clearance its built faces later need.
-_ENVELOPED: dict[int, weakref.ref] = {}
-
-
 def mark_outer_envelope(geometry) -> None:
-    """Record that ``geometry``'s outer grid is a constant-distance envelope."""
-    key = id(geometry)
-    _ENVELOPED[key] = weakref.ref(geometry, lambda _, key=key: _ENVELOPED.pop(key, None))
+    """Keep provenance with copies of this grid, outside its dataclass identity."""
+    # The geometry is frozen. This private flag is set only by its builder.
+    # A dataclass replacement can change grids and must be marked separately.
+    object.__setattr__(geometry, "_outer_envelope", True)
 
 
 def has_outer_envelope(geometry) -> bool:
-    ref = _ENVELOPED.get(id(geometry))
-    return ref is not None and ref() is geometry
+    return getattr(geometry, "_outer_envelope", False) is True
 
 
 def envelope_variant(geometry):
