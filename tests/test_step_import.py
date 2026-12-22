@@ -186,14 +186,12 @@ def _import_through(step_path: Path, enabled: tuple[str, ...]):
         return len(volumes), len(surfaces), mass
 
 
-def test_sewing_dissolves_a_plain_solid_and_rebuilding_restores_its_mass(tmp_path):
-    """The case where rebuilding really is a restoration, measured as mass.
+def test_sewing_keeps_a_plain_solid_and_its_mass(tmp_path):
+    """Every healing combination returns the box that was exported.
 
-    gmsh 4.15.2, a 10x20x30 box written through the OCC writer: one volume
-    unhealed, none after sewing, and one volume of the SAME mass once
-    MakeSolids is set. The surface count never moves, which is why the
-    dissolution went unnoticed -- and why an entity count is not the assertion
-    this family of gates needs.
+    gmsh 5.0.0, a 10x20x30 box written through the OCC writer. gmsh 4.15.2
+    lost the volume when it sewed without MakeSolids. The surface count never
+    moved, so mass is the assertion this family of gates needs.
     """
     step_path = tmp_path / "plain-solid.step"
     with _gmsh_session() as gmsh:
@@ -206,35 +204,23 @@ def test_sewing_dissolves_a_plain_solid_and_rebuilding_restores_its_mass(tmp_pat
     assert "MANIFOLD_SOLID_BREP" in text
     assert occ_make_solids_is_safe(text) is True
 
-    assert _import_through(step_path, ()) == (1, 6, pytest.approx(6_000.0, rel=1e-9))
-    assert _import_through(step_path, (_SEW,)) == (0, 6, None)
-    assert _import_through(step_path, (_SEW, _MAKE_SOLIDS)) == (
-        1,
-        6,
-        pytest.approx(6_000.0, rel=1e-9),
-    )
+    for enabled in ((), (_SEW,), (_SEW, _MAKE_SOLIDS)):
+        assert _import_through(step_path, enabled) == (
+            1, 6, pytest.approx(6_000.0, rel=1e-9)
+        ), enabled
 
 
-def test_neither_healing_setting_is_safe_for_a_body_with_interior_voids(tmp_path):
+def test_sewing_keeps_a_body_with_interior_voids(tmp_path):
     """The measurement no counting assertion in this family can make.
 
     A 40 mm box minus a fully enclosed r=10 sphere, written through the OCC
     writer, which emits it as BREP_WITH_VOIDS and not MANIFOLD_SOLID_BREP.
-    gmsh 4.15.2::
-
-        unhealed          volumes=1  surfaces=7  mass=59811.21
-        sew only          volumes=0  surfaces=7  mass=None
-        sew + MakeSolids  volumes=1  surfaces=6  mass=64000.00
-
-    64000 is the solid box: MakeSolids FILLS the cavity and deletes its inner
-    shell. Both volume counts read 1, so every entity-counting gate in this
-    family passes the corrupted body -- and the dropped surface leaves the
-    healed import unanchorable against the unhealed reference besides.
-
-    So neither setting repairs this body: without the option it dissolves
-    loudly, with it the geometry silently becomes a different shape and
-    reaches the solve. Pinning both halves is what keeps the option out of a
-    rung.
+    gmsh 5.0.0 keeps one volume, seven surfaces and 59811.21 mm3 however it is
+    healed. gmsh 4.15.2 lost the volume when sewing alone and, with MakeSolids,
+    silently filled the void (64000.00 mm3, the solid box) while the volume
+    count still read 1. This pins the mass so that a return of either fault
+    fails here. ``occ_make_solids_is_safe`` still answers no for such a file:
+    it stays conservative, because older gmsh versions remain installable.
     """
     step_path = tmp_path / "voided-solid.step"
     with _gmsh_session() as gmsh:
@@ -250,21 +236,10 @@ def test_neither_healing_setting_is_safe_for_a_body_with_interior_voids(tmp_path
     assert occ_make_solids_is_safe(text) is False
 
     hollow_mass = 40.0**3 - 4.0 / 3.0 * math.pi * 10.0**3
-    unhealed = _import_through(step_path, ())
-    assert unhealed == (1, 7, pytest.approx(hollow_mass, rel=1e-6))
-
-    # Sewing alone leaves no volume at all, so there is no mass to compare
-    # against: the loud failure.
-    assert _import_through(step_path, (_SEW,)) == (0, 7, None)
-
-    # Rebuilding returns a volume of the WRONG mass -- the solid box. This is
-    # the assertion the gate family was missing.
-    filled_volumes, filled_surfaces, filled_mass = _import_through(
-        step_path, (_SEW, _MAKE_SOLIDS)
-    )
-    assert (filled_volumes, filled_surfaces) == (1, 6)
-    assert filled_mass == pytest.approx(40.0**3, rel=1e-9)
-    assert filled_mass != pytest.approx(unhealed[2], rel=1e-3)
+    for enabled in ((), (_SEW,), (_SEW, _MAKE_SOLIDS)):
+        assert _import_through(step_path, enabled) == (
+            1, 7, pytest.approx(hollow_mass, rel=1e-6)
+        ), enabled
 
 
 # A quarter box on the +x/+y side, lifted clear of z=0 so that no rim edge

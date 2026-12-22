@@ -3,7 +3,7 @@
 # CI installs the mesher under these constraints so a change is tested against
 # exactly what WG runs, not only against whatever PyPI resolves today.
 # Update this file when WG moves one of these pins.
-gmsh==4.15.2
+gmsh==5.0.0
 meshio==5.3.5
 numpy==2.4.6
 scipy==1.17.1
