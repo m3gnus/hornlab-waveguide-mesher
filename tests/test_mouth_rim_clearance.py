@@ -154,8 +154,26 @@ def _built_mesh(config: dict, path):
     return result, np.asarray(mesh.points, dtype=float) * 1000.0, triangles
 
 
+@pytest.fixture(scope="module")
+def rollback_mesh(tmp_path_factory):
+    """The R-OSSE mesh at one rear resolution, built once."""
+
+    pytest.importorskip("gmsh")
+    built: dict[float, tuple] = {}
+
+    def mesh(rear_res_mm: float):
+        if rear_res_mm not in built:
+            built[rear_res_mm] = _built_mesh(
+                _rosse_config(rear_res_mm=rear_res_mm),
+                tmp_path_factory.mktemp("rollback") / f"rosse-{rear_res_mm}.msh",
+            )
+        return built[rear_res_mm]
+
+    return mesh
+
+
 @pytest.mark.parametrize("rear_res_mm", [7.0, 15.0])
-def test_a_thin_walled_rollback_does_not_cross_itself(tmp_path, rear_res_mm) -> None:
+def test_a_thin_walled_rollback_does_not_cross_itself(rollback_mesh, rear_res_mm) -> None:
     """The regression. Both resolutions, because only one of them used to fail.
 
     At 15 mm the shell was coarse enough to chord across its own rim and land
@@ -165,10 +183,7 @@ def test_a_thin_walled_rollback_does_not_cross_itself(tmp_path, rear_res_mm) -> 
     resting on that accident.
     """
 
-    pytest.importorskip("gmsh")
-    result, points, triangles = _built_mesh(
-        _rosse_config(rear_res_mm=rear_res_mm), tmp_path / f"rosse-{rear_res_mm}.msh"
-    )
+    result, points, triangles = rollback_mesh(rear_res_mm)
     # The mesh first, so this test fails on the defect and not on a metadata
     # key that happens to be missing with the guard removed.
     band = _mouth_band(points, triangles)
@@ -181,7 +196,7 @@ def test_a_thin_walled_rollback_does_not_cross_itself(tmp_path, rear_res_mm) -> 
     assert clearance["cappedSizeAtRimMm"] < clearance["requestedMouthResolutionMm"]
 
 
-def test_the_cap_stays_local_to_the_rollback(tmp_path) -> None:
+def test_the_cap_stays_local_to_the_rollback(rollback_mesh) -> None:
     """It must not pay for the rim out of the whole bore.
 
     Every station constrains the fitted ramp, so one station that needs nothing
@@ -192,10 +207,7 @@ def test_the_cap_stays_local_to_the_rollback(tmp_path) -> None:
     pinned the entire bore at the rim's size: 1,672 triangles became 8,072.
     """
 
-    pytest.importorskip("gmsh")
-    _capped, points, triangles = _built_mesh(
-        _rosse_config(), tmp_path / "capped.msh"
-    )
+    _capped, points, triangles = rollback_mesh(15.0)
     centroid = points[triangles].mean(axis=1)
     radius = np.hypot(centroid[:, 0], centroid[:, 1])
     edges = np.max(

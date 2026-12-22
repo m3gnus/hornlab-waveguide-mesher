@@ -67,12 +67,16 @@ def test_unsupported_intent_refused_everywhere(where,key,value,tmp_path):
     assert not (tmp_path/'bad.step').exists()
 
 
-@pytest.mark.parametrize("where",[None,"profile","parameters","mesh","output","enclosure"])
-@pytest.mark.parametrize("key",["source_body","sourceBody","SourceBody"])
-def test_orphan_and_misplaced_payload_never_disappears(where,key):
-    c={"formula":"OSSE"}
+@pytest.mark.parametrize("formula,where,key,reason",[
+    *(("OSSE",where,"source_body","requires SOURCE-DISK") for where in
+      (None,"profile","parameters","mesh","output","enclosure")),
+    ("OSSE",None,"sourceBody","requires SOURCE-DISK"),("OSSE",None,"SourceBody","requires SOURCE-DISK"),
+    ("SOURCE-DISK",None,"sourceBody","requires the exact root source_body key"),
+    ("SOURCE-DISK","mesh","source_body","requires the exact root source_body key")])
+def test_orphan_and_misplaced_payload_never_disappears(formula,where,key,reason):
+    c={"formula":formula}
     (c if where is None else c.setdefault(where,{}))[key]={}
-    with pytest.raises(ValueError,match="source_body"):
+    with pytest.raises(ValueError,match="source_body "+reason):
         build_geometry_params(c)
 
 

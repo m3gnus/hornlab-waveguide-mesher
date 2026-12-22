@@ -926,6 +926,8 @@ def test_importing_the_package_never_imports_gmsh_or_scipy():
     probe = (
         "import sys; import hornlab_mesher; "
         "import hornlab_mesher.step_prepare; "
+        "import hornlab_mesher.freeform; "
+        "import hornlab_mesher.symmetry; "
         "bad = [m for m in ('gmsh', 'scipy') if m in sys.modules]; "
         "raise SystemExit(', '.join(bad) if bad else 0)"
     )

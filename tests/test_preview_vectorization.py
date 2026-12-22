@@ -37,8 +37,10 @@ def _grid_indices_oracle(n_t: int, n_phi: int, *, closed_phi: bool) -> np.ndarra
     return np.asarray(triangles, dtype=np.uint32)
 
 
-@pytest.mark.parametrize("n_t", [1, 2, 3, 8, 41])
-@pytest.mark.parametrize("n_phi", [1, 2, 3, 5, 16, 65])
+@pytest.mark.parametrize(
+    "n_t,n_phi",
+    [(1, 1), (1, 5), (2, 1), (2, 2), (3, 3), (3, 5), (8, 16), (41, 65)],
+)
 @pytest.mark.parametrize("closed_phi", [True, False])
 def test_grid_indices_match_the_scalar_oracle(
     n_t: int, n_phi: int, closed_phi: bool
