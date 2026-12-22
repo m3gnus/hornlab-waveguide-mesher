@@ -15,6 +15,7 @@ import pytest
 from hornlab_mesher.config_builder import build_geometry_params
 from hornlab_mesher.config_parser import ConfigError, parse_text_config
 from hornlab_mesher.profile_formulas import calculate_osse, calculate_osse_curve
+from hornlab_mesher.text_import import TEXT_IMPORT_VERSION_KEY
 
 ATH_FIXTURES = Path(__file__).parent / "fixtures" / "ath_import" / "ath-v2026-08c"
 
@@ -81,9 +82,12 @@ def test_source_only_check_uses_effective_block_length() -> None:
     "; Waveguide Generator geometry-interpretation: native-v1\n",
     "; Waveguide Generator geometry-interpretation: ath-2026-08c-v1\n",
     "; Waveguide Generator geometry-interpretation: ath-2026-09a-v2\n",
+    "; Waveguide Generator geometry-interpretation: ath-2026-09a-v3\n",
 ])
 def test_saved_text_retains_its_previous_zero_length_parse(header: str) -> None:
     config = parse_text_config(header + "Length = 0\nCoverage.Angle = 45\n")
+    if "interpretation: ath-" in header:
+        assert config[TEXT_IMPORT_VERSION_KEY] == header.split(": ")[1].strip()
     assert config["profile"]["L"] == 0
 
 
@@ -102,8 +106,9 @@ def test_unit_axial_scale_is_reported_without_changing_import(unit, block, caplo
 
 
 @pytest.mark.parametrize("scale", ["0", "-1", "1 + sin(p)", "unknown"])
-def test_nonunit_or_unverified_axial_scale_is_refused(scale):
-    with pytest.raises(ConfigError, match="Scale.Z"):
+def test_nonpositive_varying_or_invalid_axial_scale_is_refused(scale):
+    # Positive constants other than 1 are supported.
+    with pytest.raises(ConfigError, match="Scale.Z must be a positive finite constant"):
         parse_text_config(_rosse() + f"Scale.Z = {scale}\n")
 
 
