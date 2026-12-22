@@ -1,5 +1,10 @@
 """Fresh-process mesh and STEP identity against the S1-curve base.
 
+Smooth FREEFORM walls compare with frozen references: exact bytes on the
+platform that froze them, the measured shape on any other. Every other case
+builds its base and this tree in the same environment and compares bytes.
+Refresh the references only with scripts/freeze_smooth_wall_identity.py.
+
 Pin the writer's timestamp *before writing* with Geometry.OCCSTEPTimeStamp;
 only the documented writer product counter is normalized in the comparison.
 """
@@ -73,12 +78,11 @@ def archive_base(tmp_path_factory, base):
 
 @pytest.mark.parametrize('name,config', identity_cases(), ids=[item[0] for item in identity_cases()])
 def test_base_mesh_and_step_bytes(base_tree, tmp_path, name, config):
-    expected = SMOOTH['wall'][name] if name.startswith('FREEFORM-') else None
-    assert_mesh_and_step_bytes(base_tree, tmp_path, name, config, expected=expected)
+    frozen = SMOOTH['wall'][name] if name.startswith('FREEFORM-') else None
+    assert_mesh_and_step_bytes(base_tree, tmp_path, name, config, frozen=frozen, platform_name=SMOOTH['platform'])
 
 
-@pytest.mark.parametrize('family', ['FREEFORM', 'OSSE'])
-def test_rounded_enclosure_mesh_and_step_bytes(rounded_base_tree, tmp_path, family):
+def rounded_enclosure_case(family):
     from test_freeform_corner_wall import rounded_enclosure_config, without_corners
 
     config = without_corners(rounded_enclosure_config(case='a'))
@@ -87,5 +91,39 @@ def test_rounded_enclosure_mesh_and_step_bytes(rounded_base_tree, tmp_path, fami
         osse = next(case['config'] for case in data['cases'] if case['config']['formula'] == family)
         config['formula'] = family
         config['profile'] = osse['profile']
-    expected = SMOOTH['wall']['FREEFORM-rounded-enclosure'] if family == 'FREEFORM' else None
-    assert_mesh_and_step_bytes(rounded_base_tree, tmp_path, family, config, expected=expected)
+    return config
+
+
+@pytest.mark.parametrize('family', ['FREEFORM', 'OSSE'])
+def test_rounded_enclosure_mesh_and_step_bytes(rounded_base_tree, tmp_path, family):
+    frozen = SMOOTH['wall']['FREEFORM-rounded-enclosure'] if family == 'FREEFORM' else None
+    assert_mesh_and_step_bytes(rounded_base_tree, tmp_path, family, rounded_enclosure_case(family),
+                               frozen=frozen, platform_name=SMOOTH['platform'])
+
+
+def test_the_shape_comparison_accepts_its_reference_and_catches_a_small_change(tmp_path):
+    """Off the freezing platform, a 0.2 mm wider mouth must still fail."""
+    from identity_harness import assert_frozen_artifacts, run_worker
+
+    name = 'FREEFORM-example'
+    config = dict(identity_cases())[name]
+    changed = json.loads(json.dumps(config))
+    for plane in {'profileH', 'profileV'} & changed['profile'].keys():
+        point = changed['profile'][plane]['points'][-1]
+        if isinstance(point, dict):
+            point['r'] += 0.1
+        else:
+            point[1] += 0.1
+    for label, item in (('same', config), ('changed', changed)):
+        source = tmp_path / f'{label}.json'
+        source.write_text(json.dumps(item))
+        run_worker(ROOT, source, tmp_path / label)
+
+    def compare(label):
+        built = tmp_path / label
+        assert_frozen_artifacts(SMOOTH['wall'][name], None, built / 'out.msh', built / 'out.step',
+                                label, platform_name='another platform')
+
+    compare('same')
+    with pytest.raises(AssertionError, match='mesh'):
+        compare('changed')

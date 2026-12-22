@@ -57,6 +57,12 @@ Related reference docs:
 - Converts external config names into the internal profile parameter shape.
 - Builds `PointGridHornGeometry` and `MeshDensity` objects from config input.
 
+`hornlab_mesher.shape_summary`
+
+- Measures the shape in a written mesh or STEP file and compares two
+  measurements. Compatibility tests here and in Waveguide Generator use it
+  where frozen bytes are not evidence. No build depends on it.
+
 `hornlab_mesher.config_parser`
 
 - Reads `.toml`, `.json`, `.cfg`, and `.txt`.

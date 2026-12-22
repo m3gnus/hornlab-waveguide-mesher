@@ -14,6 +14,7 @@ import pytest
 from hornlab_mesher.config_builder import resolve_geometry
 from hornlab_mesher.cad import write_step
 from hornlab_mesher.mesher import build_mesh_with_info
+from identity_harness import assert_frozen_artifacts
 from scripts.capture_morph_identity import BASE, BaselineUnavailable, cases, extract_baseline
 
 
@@ -155,6 +156,12 @@ def test_disabled_morph_and_round_mouth_preserve_main_output_bytes(
             expected = json.loads((baseline / 'hashes.json').read_text())
         actual = json.loads((dest / 'hashes.json').read_text())
         label = case['id'] + ('-explicit-zero' if i else '')
+        if formula == 'FREEFORM':
+            assert_frozen_artifacts(
+                expected, {'mesh': actual['mesh_sha256'], 'step': actual['step_sha256']},
+                dest / 'mouth.msh', dest / 'mouth.step', label, platform_name=frozen['platform'])
+            assert actual['sector_step_refusal'] == expected['sector_step_refusal']
+            continue
         assert actual['mesh_sha256'] == expected['mesh_sha256'], f'{label}: solve bytes changed from main {BASE}'
         assert actual['step_sha256'] == expected['step_sha256'], f'{label}: STEP bytes changed from main {BASE}'
         assert actual['sector_step_refusal'] == expected['sector_step_refusal']
