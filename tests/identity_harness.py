@@ -141,7 +141,7 @@ def measured_shapes(mesh, step):
     return {'mesh': mesh_shape(mesh), 'step': step_shape(step)}
 
 
-def assert_frozen_artifacts(frozen, hashes, mesh, step, label, *, platform_name):
+def assert_frozen_artifacts(frozen, hashes, mesh, step, label, *, platform_name, gmsh_version=None):
     """Exact bytes on the platform that froze them; the same shape elsewhere.
 
     Gmsh, OpenCASCADE and NumPy write different last bits on another operating
@@ -149,15 +149,18 @@ def assert_frozen_artifacts(frozen, hashes, mesh, step, label, *, platform_name)
     """
     from hornlab_mesher import shape_summary
     if f'{platform.system()}-{platform.machine()}' == platform_name:
-        assert hashes == {kind: frozen[kind] for kind in ('mesh', 'step')}, label
+        import gmsh
+        assert hashes == {kind: frozen[kind] for kind in ('mesh', 'step')}, (
+            label, f'frozen on Gmsh {gmsh_version}, built on Gmsh {gmsh.__version__}')
         return
     actual = measured_shapes(mesh, step)
     for kind, tolerance in (('mesh', shape_summary.MESH_TOLERANCE), ('step', shape_summary.STEP_TOLERANCE)):
-        assert not shape_summary.shape_differences(frozen['shape'][kind], actual[kind], tolerance), (label, kind)
+        differences = shape_summary.shape_differences(frozen['shape'][kind], actual[kind], tolerance)
+        assert not differences, f"{label}: {kind} shape differs: {'; '.join(differences)}"
 
 
 def assert_mesh_and_step_bytes(base_tree, tmp_path, name, config, *, native=False, frozen=None,
-                               platform_name=None):
+                               platform_name=None, gmsh_version=None):
     source = tmp_path / 'config.json'
     source.write_text(json.dumps(config))
     artifacts = []
@@ -169,7 +172,7 @@ def assert_mesh_and_step_bytes(base_tree, tmp_path, name, config, *, native=Fals
     if frozen is not None:
         built = artifacts[0]
         assert_frozen_artifacts(frozen, mesh_and_step_hashes(built), built / 'out.msh', built / 'out.step',
-                                name, platform_name=platform_name)
+                                name, platform_name=platform_name, gmsh_version=gmsh_version)
         return
     base, current = artifacts
     assert (base / 'out.msh').read_bytes() == (current / 'out.msh').read_bytes(), name

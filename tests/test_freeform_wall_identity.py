@@ -79,7 +79,8 @@ def archive_base(tmp_path_factory, base):
 @pytest.mark.parametrize('name,config', identity_cases(), ids=[item[0] for item in identity_cases()])
 def test_base_mesh_and_step_bytes(base_tree, tmp_path, name, config):
     frozen = SMOOTH['wall'][name] if name.startswith('FREEFORM-') else None
-    assert_mesh_and_step_bytes(base_tree, tmp_path, name, config, frozen=frozen, platform_name=SMOOTH['platform'])
+    assert_mesh_and_step_bytes(base_tree, tmp_path, name, config, frozen=frozen, platform_name=SMOOTH['platform'],
+                               gmsh_version=SMOOTH['gmsh'])
 
 
 def rounded_enclosure_case(family):
@@ -98,7 +99,8 @@ def rounded_enclosure_case(family):
 def test_rounded_enclosure_mesh_and_step_bytes(rounded_base_tree, tmp_path, family):
     frozen = SMOOTH['wall']['FREEFORM-rounded-enclosure'] if family == 'FREEFORM' else None
     assert_mesh_and_step_bytes(rounded_base_tree, tmp_path, family, rounded_enclosure_case(family),
-                               frozen=frozen, platform_name=SMOOTH['platform'])
+                               frozen=frozen, platform_name=SMOOTH['platform'],
+                               gmsh_version=SMOOTH['gmsh'])
 
 
 def test_the_shape_comparison_accepts_its_reference_and_catches_a_small_change(tmp_path):
@@ -119,11 +121,12 @@ def test_the_shape_comparison_accepts_its_reference_and_catches_a_small_change(t
         source.write_text(json.dumps(item))
         run_worker(ROOT, source, tmp_path / label)
 
-    def compare(label):
-        built = tmp_path / label
-        assert_frozen_artifacts(SMOOTH['wall'][name], None, built / 'out.msh', built / 'out.step',
-                                label, platform_name='another platform')
+    def compare(mesh, step):
+        assert_frozen_artifacts(SMOOTH['wall'][name], None, tmp_path / mesh / 'out.msh',
+                                tmp_path / step / 'out.step', name, platform_name='another platform')
 
-    compare('same')
-    with pytest.raises(AssertionError, match='mesh'):
-        compare('changed')
+    compare('same', 'same')
+    with pytest.raises(AssertionError, match='mesh shape'):
+        compare('changed', 'same')
+    with pytest.raises(AssertionError, match='step shape'):
+        compare('same', 'changed')

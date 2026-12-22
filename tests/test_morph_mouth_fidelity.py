@@ -159,7 +159,8 @@ def test_disabled_morph_and_round_mouth_preserve_main_output_bytes(
         if formula == 'FREEFORM':
             assert_frozen_artifacts(
                 expected, {'mesh': actual['mesh_sha256'], 'step': actual['step_sha256']},
-                dest / 'mouth.msh', dest / 'mouth.step', label, platform_name=frozen['platform'])
+                dest / 'mouth.msh', dest / 'mouth.step', label, platform_name=frozen['platform'],
+                gmsh_version=frozen['gmsh'])
             assert actual['sector_step_refusal'] == expected['sector_step_refusal']
             continue
         assert actual['mesh_sha256'] == expected['mesh_sha256'], f'{label}: solve bytes changed from main {BASE}'
