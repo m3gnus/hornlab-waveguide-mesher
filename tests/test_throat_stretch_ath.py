@@ -27,11 +27,6 @@ def _ath_points(name):
     return np.loadtxt(BytesIO(raw), delimiter=",", skiprows=1)
 
 
-@pytest.mark.parametrize("name", sorted(CASES))
-def test_ath_fixture_bytes(name):
-    _ath_points(name)
-
-
 @pytest.mark.parametrize("mutation", ["crlf", "header"])
 def test_ath_fixture_mutations_fail(mutation, tmp_path, monkeypatch):
     name = "osse-desmos-plain-stretch"

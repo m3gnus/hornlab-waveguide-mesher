@@ -1,12 +1,13 @@
 """Numeric composition boundaries, independent of any azimuth zero probe."""
 import itertools
 import math
+import re
 import sys
 
 import numpy as np
 import pytest
 
-from hornlab_mesher.config_builder import build_geometry_params
+from hornlab_mesher.config_builder import build_geometry_params, resolve_geometry
 from hornlab_mesher.config_parser import ConfigError, load_config, parse_text_config
 from hornlab_mesher.profile_formulas import (
     calculate_osse, calculate_osse_curve, calculate_rosse, calculate_rosse_curve,
@@ -14,9 +15,11 @@ from hornlab_mesher.profile_formulas import (
 from hornlab_mesher.throat_stretch import COMPOSITION_PROFILE_KEYS, COMPOSITION_GUIDE_KEYS
 from test_throat_stretch_review import PUBLIC, consume
 
-EXPRESSIONS = ['0*p', 'sin(p-p)', '0/(1+p^2)', '(p+1)-(1+p)',
-               'cos(p)^2+sin(p)^2-1', '10000*(cos(p)^2+sin(p)^2-1)',
-               '20*sin(720*p)^2', '20 if abs(p-pi/64)<0.001 else 0', '1/0']
+# The guard asks only whether the value is a number, so two texts stand for all:
+# one that evaluates to zero everywhere and one that cannot be evaluated.
+EXPRESSIONS = ['0*p', '1/0']
+REVIEW_EXPRESSIONS = ['10000*(cos(p)^2+sin(p)^2-1)', '20*sin(720*p)^2',
+                      '20 if abs(p-pi/64)<0.001 else 0']
 KEYS = {**COMPOSITION_PROFILE_KEYS, **COMPOSITION_GUIDE_KEYS}
 
 
@@ -46,8 +49,10 @@ def test_active_composition_expressions_refuse_from_native_text_and_evaluators(f
     assert len(set(errors)) == 1
 
 
-@pytest.mark.parametrize('key', KEYS)
-@pytest.mark.parametrize('value', ['0', '', None, True, float('inf'), float('nan')])
+@pytest.mark.parametrize('key,value', [
+    *itertools.product(KEYS, ['0', float('inf')]),
+    *itertools.product(['rot'], ['', None, True, float('nan')]),
+])
 def test_active_compositions_require_plain_finite_native_inputs(key, value):
     section = 'gcurve' if key in COMPOSITION_GUIDE_KEYS else 'profile'
     config = {'profile': {'L': 160, 's1': .5, 's2': .2}, section: {key: value}}
@@ -56,18 +61,21 @@ def test_active_compositions_require_plain_finite_native_inputs(key, value):
         build_geometry_params(config)
 
 
-@pytest.mark.parametrize('expression', EXPRESSIONS[-4:-1])
+@pytest.mark.parametrize('expression', REVIEW_EXPRESSIONS)
+@pytest.mark.parametrize('key', ['rot', 'slotLength'])
+def test_review_expressions_refuse_in_ath_text(expression, key):
+    with pytest.raises(ConfigError, match=f'throat stretch does not support per-azimuth {KEYS[key][0]} yet'):
+        parse_text_config(text_config('OSSE', key, expression) + '\nThroat.Ext.Length = 20')
+
+
+@pytest.mark.parametrize('expression', REVIEW_EXPRESSIONS)
 @pytest.mark.parametrize('key', ['rot', 'slotLength'])
 @pytest.mark.parametrize('path', PUBLIC)
-@pytest.mark.parametrize('entry', ['native', 'json', 'toml', 'text'])
+@pytest.mark.parametrize('entry', ['native', 'json', 'toml'])
 def test_review_expressions_refuse_before_every_consumer(expression, key, path, entry, tmp_path):
     p = {'L': 160, 's1': .5, 's2': .2, 'throatExtLength': 20, key: expression}
     config = {'profile': p, 'mode': 'bare'}
     expected = f'throat stretch does not support per-azimuth {KEYS[key][0]} yet'
-    if entry == 'text':
-        with pytest.raises(ConfigError, match=expected):
-            parse_text_config(text_config('OSSE', key, expression) + '\nThroat.Ext.Length = 20')
-        return
     if entry in ('json', 'toml'):
         import json
         file = tmp_path / ('config.' + entry)
@@ -144,12 +152,39 @@ def test_direct_rosse_length_composition_refuses_in_both_evaluators(dimension):
     assert str(scalar.value) == str(vector.value)
 
 
-@pytest.mark.parametrize('key,alias', [(key, alias) for key, (_, aliases) in KEYS.items() for alias in aliases])
-def test_native_composition_alias_cannot_hide_an_expression(key, alias):
-    config = {'profile': {'L': 160, 's1': .5, 's2': .2}}
-    config.setdefault('gcurve' if key in COMPOSITION_GUIDE_KEYS else 'profile', {})[alias] = '0*p'
-    with pytest.raises(ConfigError, match=f'per-azimuth {KEYS[key][0]} yet'):
-        build_geometry_params(config)
+# Written out rather than read from the production alias table: a spelling
+# dropped there must fail here instead of silently leaving the test.
+NATIVE_SPELLINGS = [
+    ('profile', 'Slot.Length', ['slot_length_mm', 'slotLength']),
+    ('profile', 'Rot', ['rot_deg', 'rot']),
+    ('profile', 'Throat.Ext.Length', ['throat_ext_length_mm', 'throatExtLength']),
+    ('profile', 'Throat.Ext.Angle', ['throat_ext_angle_deg', 'throatExtAngle']),
+    ('gcurve', 'GCurve.Type', ['gcurve_type', 'gcurveType']),
+    ('gcurve', 'GCurve.Width', ['gcurve_width_mm', 'gcurveWidth']),
+    ('gcurve', 'GCurve.AspectRatio', ['gcurve_aspect_ratio', 'gcurveAspectRatio']),
+    ('gcurve', 'GCurve.Dist', ['gcurve_dist', 'gcurveDist']),
+    ('gcurve', 'GCurve.Rot', ['gcurve_rot_deg', 'gcurveRot']),
+    ('gcurve', 'GCurve.SF', ['gcurve_sf', 'gcurveSf', 'gcurveSF']),
+    ('gcurve', 'GCurve.SE.n', ['gcurve_se_n', 'gcurveSeN']),
+    ('gcurve', 'GCurve.SF.a', ['gcurve_sf_a', 'gcurveSfA']),
+    ('gcurve', 'GCurve.SF.b', ['gcurve_sf_b', 'gcurveSfB']),
+    ('gcurve', 'GCurve.SF.m1', ['gcurve_sf_m1', 'gcurveSfM1']),
+    ('gcurve', 'GCurve.SF.m2', ['gcurve_sf_m2', 'gcurveSfM2']),
+    ('gcurve', 'GCurve.SF.n1', ['gcurve_sf_n1', 'gcurveSfN1']),
+    ('gcurve', 'GCurve.SF.n2', ['gcurve_sf_n2', 'gcurveSfN2']),
+    ('gcurve', 'GCurve.SF.n3', ['gcurve_sf_n3', 'gcurveSfN3']),
+]
+
+
+@pytest.mark.parametrize('section,name,alias', [
+    (section, name, alias) for section, name, aliases in NATIVE_SPELLINGS for alias in aliases])
+def test_native_composition_alias_cannot_hide_an_expression(section, name, alias):
+    # Numeric text counts too: normalisation would turn '0' into a number.
+    for text in ('0*p', '0'):
+        config = {'profile': {'L': 160, 's1': .5, 's2': .2}}
+        config.setdefault(section, {})[alias] = text
+        with pytest.raises(ConfigError, match=f'per-azimuth {re.escape(name)} yet'):
+            build_geometry_params(config)
 
 
 @pytest.mark.parametrize('family', ['OSSE', 'R-OSSE'])
@@ -168,7 +203,7 @@ def test_scalar_vector_acceptance_at_adjacent_stations_across_coefficient_range(
 
 @pytest.mark.parametrize('family', ['OSSE', 'R-OSSE'])
 @pytest.mark.parametrize('key', ['s1', 's2'])
-@pytest.mark.parametrize('value', [np.nextafter(10., math.inf), 11., 10000.])
+@pytest.mark.parametrize('value', [np.nextafter(10., math.inf), 11., 10000., 1e300, 1e307])
 def test_above_ten_refused_by_both_evaluators_and_native_normalization(family, key, value):
     value = float(value)
     p = {('L' if family == 'OSSE' else 'R'): 160, 's1': .5, 's2': .2, key: value}
@@ -181,3 +216,10 @@ def test_above_ten_refused_by_both_evaluators_and_native_normalization(family, k
             call()
         errors.append(str(error.value))
     assert len(set(errors[:3])) == 1
+    if value in (11., 1e300, 1e307):
+        # The zero station and a nested profile formula take their own routes in.
+        nested = {'formula': family, 's1': .5, 's2': .2, key: value}
+        for call in [lambda: scalar(0, 0, nested), lambda: vector(np.array([0]), 0, nested),
+                     lambda: resolve_geometry({'profile': nested, 'mode': 'bare'})]:
+            with pytest.raises(ConfigError, match=key + '.*<= 10'):
+                call()

@@ -55,14 +55,17 @@ def test_matches_degree_mode_desmos_point_for_point(reference):
     np.testing.assert_allclose(actual, rows[:, 1:], rtol=0, atol=1e-10)
 
 
-@pytest.mark.parametrize("family", ["OSSE", "R-OSSE"])
 @pytest.mark.parametrize(
-    "prefix",
+    "family,prefix",
     [
-        {},
-        {"throatExtLength": 12, "throatExtAngle": 3},
-        {"slotLength": 8},
-        {"throatExtLength": 12, "slotLength": 8},
+        # OSSE stretch refuses an active slot, so OSSE takes no slot prefix.
+        ("OSSE", {}),
+        ("OSSE", {"throatExtLength": 12, "throatExtAngle": 3}),
+        ("OSSE", {"throatExtLength": 12}),
+        ("R-OSSE", {}),
+        ("R-OSSE", {"throatExtLength": 12, "throatExtAngle": 3}),
+        ("R-OSSE", {"slotLength": 8}),
+        ("R-OSSE", {"throatExtLength": 12, "slotLength": 8}),
     ],
 )
 @pytest.mark.parametrize("phi", [0, 0.37, math.pi / 2, 2.1, math.pi])
@@ -70,8 +73,6 @@ def test_scalar_vector_and_radius_invariance(family, prefix, phi):
     params = dict(
         next(r["params"] for r in REFERENCES if r["params"]["type"] == family)
     )
-    if family == "OSSE":
-        prefix = {k: v for k, v in prefix.items() if k != "slotLength"}
     params.update(prefix, s1=0.5, s2=0.2)
     scalar, vector = (
         (calculate_osse, calculate_osse_curve)
@@ -247,34 +248,26 @@ def test_geometry_identity_serialization_and_builder_mapping(geometry, adapter):
 
 
 @pytest.mark.parametrize("case", sorted(CORPUS))
-@pytest.mark.parametrize("zero_key", ["s1", "s2"])
-def test_disabled_feature_mesh_and_grid_hashes_are_bit_identical(
-    case, zero_key, tmp_path
-):
+def test_disabled_feature_mesh_and_grid_hashes_are_bit_identical(case, tmp_path):
     config = CORPUS[case]
-    disabled = copy.deepcopy(config)
-    disabled["profile"].update(s1=0.5, s2=0.2)
-    disabled["profile"][zero_key] = 0
-    base_params = build_geometry_params(config)[0]
-    disabled_params = build_geometry_params(disabled)[0]
-    base_grid, off_grid = (
-        build_point_grid(base_params),
-        build_point_grid(disabled_params),
-    )
-    for key in ("inner_points", "outer_points"):
-        if base_grid[key] is None:
-            assert off_grid[key] is None
-        else:
-            a, b = np.asarray(base_grid[key]), np.asarray(off_grid[key])
-            assert a.tobytes() == b.tobytes()
-    # Raw .msh bytes include vertex numbering, triangles and physical groups.
+    base_grid = build_point_grid(build_geometry_params(config)[0])
     base = build_from_config(config, tmp_path / "base.msh")
-    off = build_from_config(disabled, tmp_path / "off.msh")
-    assert (
-        hashlib.sha256(base.mesh_path.read_bytes()).digest()
-        == hashlib.sha256(off.mesh_path.read_bytes()).digest()
-    )
-    assert base.n_vertices == off.n_vertices and base.n_triangles == off.n_triangles
+    base_digest = hashlib.sha256(base.mesh_path.read_bytes()).digest()
+    for zero_key in ("s1", "s2"):
+        disabled = copy.deepcopy(config)
+        disabled["profile"].update(s1=0.5, s2=0.2)
+        disabled["profile"][zero_key] = 0
+        off_grid = build_point_grid(build_geometry_params(disabled)[0])
+        for key in ("inner_points", "outer_points"):
+            if base_grid[key] is None:
+                assert off_grid[key] is None, (zero_key, key)
+            else:
+                a, b = np.asarray(base_grid[key]), np.asarray(off_grid[key])
+                assert a.tobytes() == b.tobytes(), (zero_key, key)
+        # Raw .msh bytes include vertex numbering, triangles and physical groups.
+        off = build_from_config(disabled, tmp_path / f"off-{zero_key}.msh")
+        assert hashlib.sha256(off.mesh_path.read_bytes()).digest() == base_digest, zero_key
+        assert (off.n_vertices, off.n_triangles) == (base.n_vertices, base.n_triangles), zero_key
 
 
 @pytest.mark.parametrize("family", ["OSSE", "R-OSSE"])
