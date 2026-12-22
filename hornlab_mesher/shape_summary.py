@@ -23,7 +23,9 @@ from hornlab_mesher.mesh_validation import _edge_direction_stats, _signed_volume
 #: Gmsh 4.15.2 and 5.0.0, and macOS arm64 and Linux x86-64, agree within 5e-12.
 EDGE_TOLERANCE = 1e-8
 #: Inside a curved patch another triangulation cuts the wall differently. The
-#: same comparisons reach 3.2e-4. The STEP file checks the wall itself.
+#: same comparisons reach 3.2e-4. So a few wall nodes up to some millimetres
+#: off, or all of them by 0.1 mm, can pass here; the frozen bytes catch that on
+#: their own platform, and the STEP file catches a change to the design.
 MESH_TOLERANCE = 1e-3
 #: A STEP file holds the surfaces: 1.5e-6 on small blend corners, else 1e-7.
 STEP_TOLERANCE = 1e-5
@@ -102,7 +104,8 @@ def step_shape(path: str | Path) -> dict[str, Any]:
     """Measure a STEP file as a whole and for each face, in millimetres.
 
     ``bounds`` are those of the vertices. ``entities`` counts the points,
-    curves, faces and solids, including any the file leaves loose.
+    curves, faces and solids, including any the file leaves loose. Which way a
+    face points is not measured; ``facing`` covers that for the mesh.
     """
     import gmsh
 
