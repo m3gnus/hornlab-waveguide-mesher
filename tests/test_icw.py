@@ -638,7 +638,7 @@ class TestReviewFixes:
         np.testing.assert_array_equal(second.coeffs, first.coeffs)
         assert calls == [1]
 
-    def test_rollback_r_aperture_reaches_the_solver(self):
+    def test_rollback_r_aperture_reaches_the_solver(self, monkeypatch):
         """config_builder used to materialise R=150.0 for every termination,
         silently overriding an explicit rollback r_aperture."""
         from hornlab_mesher.config_builder import build_geometry_params
@@ -659,6 +659,27 @@ class TestReviewFixes:
         assert formula == "ICW"
         assert float(params["r_aperture"]) == 70.0
         assert "R" not in params or params.get("R") is None
+
+        import hornlab_mesher.icw as icw
+        import hornlab_mesher.profile_formulas as pf
+
+        class Solved(Exception):
+            """Stop before the numerical solve; only its targets matter here."""
+
+        seen = []
+
+        def solve(targets, **_kwargs):
+            seen.append(targets)
+            raise Solved
+
+        monkeypatch.setattr(icw, "solve_icw", solve)
+        monkeypatch.setattr(pf, "_ICW_CURVE_CACHE", pf.OrderedDict())
+        with pytest.raises(Solved):
+            pf.build_icw_curve(params)
+        (targets,) = seen
+        assert str(targets.mode) == "rollback"
+        assert targets.r_aperture == 70.0
+        assert targets.depth == 90.0
 
     def test_theta90_plateau_to_end_counts_once(self):
         """A theta=90deg plateau running to the final node is ONE crossing, not two.

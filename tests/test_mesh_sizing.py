@@ -36,16 +36,19 @@ def test_module_imports_bare_without_site_packages_or_numpy():
     assert Path(result.stdout.strip()).resolve() == MODULE_PATH
 
 
-def test_module_level_imports_are_stdlib_only():
+def test_every_import_is_stdlib_only():
+    """Fusion loads this file alone, so a lazy import must be stdlib too."""
     tree = ast.parse(MODULE_PATH.read_text(encoding="utf-8"))
     imported_roots = set()
-    for node in tree.body:
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             imported_roots.update(alias.name.split(".", 1)[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
-            imported_roots.add((node.module or "").split(".", 1)[0])
+            assert node.level == 0, f"package-relative import on line {node.lineno}"
+            imported_roots.add(node.module.split(".", 1)[0])
 
-    assert imported_roots == {"__future__", "dataclasses", "math", "typing"}
+    assert "math" in imported_roots
+    assert imported_roots <= sys.stdlib_module_names
 
 
 def test_triangle_count_accepts_regions_and_bare_pairs_equally():

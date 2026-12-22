@@ -6,12 +6,14 @@ import gmsh
 
 from hornlab_mesher.config_builder import estimate_from_config
 
+CONTROLS = Path(__file__).parent / 'fixtures/tessellation_report/OSSE-ADAPTER-CONTROLS.json'
+
 
 def test_native_estimate_removes_its_views_and_preserves_existing_views():
     gmsh.initialize(interruptible=False)
     try:
         retained = gmsh.view.add('retained')
-        current = json.loads(Path('tests/fixtures/tessellation_report/OSSE-ADAPTER-CONTROLS.json').read_text())
+        current = json.loads(CONTROLS.read_text())
         current['mesh']['surface_deviation_mm'] = 0.001
         estimate_from_config(current)
         assert list(gmsh.view.getTags()) == [retained]
@@ -24,7 +26,7 @@ def test_native_estimate_removes_its_views_and_preserves_existing_views():
 def test_looser_controls_request_reuses_existing_stronger_certificate(tmp_path):
     from hornlab_mesher.config_builder import build_from_config
 
-    current = json.loads(Path('tests/fixtures/tessellation_report/OSSE-ADAPTER-CONTROLS.json').read_text())
+    current = json.loads(CONTROLS.read_text())
     before = build_from_config(current, tmp_path / 'off.msh', allow_large_mesh=True)
     current['mesh']['surface_deviation_mm'] = 0.3
     after = build_from_config(current, tmp_path / 'on.msh', allow_large_mesh=True)

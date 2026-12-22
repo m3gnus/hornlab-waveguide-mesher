@@ -9,6 +9,8 @@ from scipy.spatial import cKDTree
 
 from scripts import report_tessellation as report
 
+FIXTURES = Path(__file__).parent / 'fixtures'
+
 
 def test_meridian_distance_projects_to_adjacent_segments_and_keeps_offsets():
     reference = np.array([[0.0, 10.0], [10.0, 10.0], [20.0, 10.0]])
@@ -26,7 +28,7 @@ def test_sampled_surface_distance_uses_facet_interior_not_vertex_distance():
 
 
 def test_report_measures_fine_icw_and_selects_solve_wall():
-    path = Path('tests/fixtures/tessellation_report/IC01-default.json')
+    path = FIXTURES / 'tessellation_report/IC01-default.json'
     config = report._load(path)
     before = json.dumps(config, sort_keys=True)
     result = report._measure(config, solve=True, meridian=True)
@@ -43,7 +45,7 @@ def test_report_measures_fine_icw_and_selects_solve_wall():
 
 
 def test_report_marks_non_axisymmetric_reference_as_approximate():
-    config = report._load(Path('tests/fixtures/ath_import/ath-v2026-09a/m3_rosse_morph.cfg'))
+    config = report._load(FIXTURES / 'ath_import/ath-v2026-09a/m3_rosse_morph.cfg')
     result = report._measure(config, solve=False, meridian=True)
     inner = result['preview_surfaces']['horn.inner']
     assert inner['meridian_deviation'] is None
@@ -53,7 +55,7 @@ def test_report_marks_non_axisymmetric_reference_as_approximate():
 
 
 def test_report_handles_native_terminating_arc():
-    config = report._load(Path('tests/fixtures/tessellation_report/OSSE-ARC-forward.json'))
+    config = report._load(FIXTURES / 'tessellation_report/OSSE-ARC-forward.json')
     result = report._measure(config, solve=True, meridian=True)
     assert result['solve']['triangles'] > 0
     inner = result['preview_surfaces']['horn.inner']
@@ -63,7 +65,7 @@ def test_report_handles_native_terminating_arc():
 
 
 def test_solve_refusal_preserves_preview_and_is_counted(tmp_path, monkeypatch):
-    config = report._load(Path('tests/fixtures/tessellation_report/IC01-default.json'))
+    config = report._load(FIXTURES / 'tessellation_report/IC01-default.json')
 
     def refuse(*_args, **_kwargs):
         raise ValueError('unsupported solve')
@@ -74,7 +76,7 @@ def test_solve_refusal_preserves_preview_and_is_counted(tmp_path, monkeypatch):
     assert result['solve'] == {'status': 'error', 'error': 'ValueError: unsupported solve'}
     monkeypatch.setattr(report, '_measure', lambda *_args, **_kwargs: result)
     output = tmp_path / 'report.json'
-    assert report.main(['tests/fixtures/tessellation_report/IC01-default.json', '--output', str(output)]) == 1
+    assert report.main([str(FIXTURES / 'tessellation_report/IC01-default.json'), '--output', str(output)]) == 1
     data = json.loads(output.read_text())
     assert data['cases'][0]['status'] == 'partial'
     assert data['failures'] == 1
@@ -83,7 +85,7 @@ def test_solve_refusal_preserves_preview_and_is_counted(tmp_path, monkeypatch):
 def test_numpy_metadata_is_json_encoded_without_allowing_nan(tmp_path, monkeypatch):
     monkeypatch.setattr(report, '_measure', lambda *_args, **_kwargs: {'value': np.float32(1.25), 'count': np.int64(7)})
     output = tmp_path / 'report.json'
-    assert report.main(['tests/fixtures/tessellation_report/IC01-default.json', '--output', str(output)]) == 0
+    assert report.main([str(FIXTURES / 'tessellation_report/IC01-default.json'), '--output', str(output)]) == 0
     assert json.loads(output.read_text())['cases'][0]['value'] == 1.25
     assert json.loads(output.read_text())['cases'][0]['count'] == 7
     with np.testing.assert_raises(ValueError):
