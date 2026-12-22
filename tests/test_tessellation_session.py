@@ -7,6 +7,7 @@ import gmsh
 from hornlab_mesher.config_builder import estimate_from_config
 
 CONTROLS = Path(__file__).parent / 'fixtures/tessellation_report/OSSE-ADAPTER-CONTROLS.json'
+READS_DEVIATION_REPORT = True
 
 
 def test_native_estimate_removes_its_views_and_preserves_existing_views():

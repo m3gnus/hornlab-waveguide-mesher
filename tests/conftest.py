@@ -5,11 +5,39 @@ so new fixtures automatically join the gate without a second fixture catalog.
 """
 from __future__ import annotations
 
+import inspect
 from collections.abc import Mapping
 from contextlib import contextmanager
 
 import numpy as np
 import pytest
+
+
+@pytest.fixture(scope="module", autouse=True)
+def sparse_deviation_report(request):
+    """Sample few facets for the report on how far a mesh sits from its CAD.
+
+    Every build ends with this measurement. It cannot change the mesh or fail
+    the build, but at the default 256 facets it costs more than the meshing on
+    a typical test horn. A module that reads the report sets
+    ``READS_DEVIATION_REPORT = True`` and gets the default. An explicit budget
+    is always kept.
+    """
+    if getattr(request.module, "READS_DEVIATION_REPORT", False):
+        yield
+        return
+    from hornlab_mesher import mesher, tessellation
+
+    default = inspect.signature(mesher.build_mesh_with_info).parameters[
+        "surface_deviation_triangle_budget"].default
+    observe = tessellation.observe_surface_deviation
+
+    def sparse(gmsh, *, triangle_budget):
+        return observe(gmsh, triangle_budget=4 if triangle_budget == default else triangle_budget)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(tessellation, "observe_surface_deviation", sparse)
+        yield
 
 
 @pytest.fixture

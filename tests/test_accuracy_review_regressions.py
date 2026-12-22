@@ -9,6 +9,7 @@ from hornlab_mesher import mesher, tessellation
 from hornlab_mesher.config_builder import build_from_config, resolve_geometry
 from hornlab_mesher.geometry import MeshDensity
 
+READS_DEVIATION_REPORT = True
 FIXTURES = Path(__file__).parent / 'fixtures/tessellation_report'
 
 
