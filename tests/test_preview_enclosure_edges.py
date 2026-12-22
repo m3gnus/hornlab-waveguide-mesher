@@ -739,9 +739,19 @@ def test_generated_preview_and_mesh_acceptance_agree(tmp_path, seed):
     assert result.n_triangles > 0
     for lod in ("coarse", "fine"):
         # Always render the enclosure: hiding it masks display-mouth crossings.
-        options = PreviewOptionsV1(lod=lod, include_enclosure=True)
+        options = PreviewOptionsV1(lod=lod, include_enclosure=True, include_rear_cap=True)
         preview = build_preview_geometry(cfg, options)
-        assert any(surface.role == "horn.inner" for surface in preview.surfaces)
+        roles = {surface.role for surface in preview.surfaces}
+        assert "horn.inner" in roles
+        drawn = {role for role in roles if role.startswith("enclosure.")}
+        if bounds.get("flush_mount"):
+            assert drawn == {"enclosure.side", "enclosure.rear"}
+        elif cfg["mesh"]["quadrants"] == "1234":
+            assert {"enclosure.front", "enclosure.side", "enclosure.rear"} <= drawn
+        else:
+            # A reduced box is left out, and the preview says so.
+            assert not drawn
+            assert any("enclosure not drawn" in w for w in preview.metadata["warnings"])
 
 
 @pytest.mark.parametrize("lod", ["coarse", "fine"])

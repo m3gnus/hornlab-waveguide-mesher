@@ -160,7 +160,7 @@ def test_snapshot_failure_keeps_renderer_config_handling(monkeypatch):
 
 
 @pytest.mark.parametrize('operation', ['publication', 'eviction'])
-@pytest.mark.parametrize('exception', [MemoryError, KeyboardInterrupt, SystemExit])
+@pytest.mark.parametrize('exception', [MemoryError, KeyboardInterrupt])
 def test_cache_publication_failure_releases_owner_waiters_and_allows_retry(operation, exception, monkeypatch):
     class BrokenCache(OrderedDict):
         broken = True

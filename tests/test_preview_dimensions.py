@@ -62,8 +62,10 @@ def independently_resolved(config):
     return expected
 
 
-@pytest.mark.parametrize('config', CORPUS)
-@pytest.mark.parametrize('scale', [1, 2])
+# Doubling is checked once per separately measured part: the bare FREEFORM
+# mouth (literal sizes below), the enclosure box and the outer wall.
+@pytest.mark.parametrize('config,scale', [(config, 1) for config in CORPUS] + [
+    (config, 2) for config in (OSSE_FREESTANDING, ROSSE_ENCLOSURE, freeform_morph())])
 def test_family_dimensions_match_independent_solve_cad_geometry(config, scale):
     config = copy.deepcopy(config)
     config['scale'] = scale
@@ -89,8 +91,9 @@ def test_family_dimensions_match_independent_solve_cad_geometry(config, scale):
         assert numbers[0]['horn_overall'] == [60 * scale, 40 * scale, 100 * scale]
 
 
-@pytest.mark.parametrize('config', CORPUS)
-def test_coarse_is_pending_until_this_exact_design_is_measured(config, monkeypatch):
+def test_coarse_is_pending_until_this_exact_design_is_measured(monkeypatch):
+    # The cache key is the whole config, so one design covers every formula.
+    config = ROSSE_ENCLOSURE
     real = measurement.canonical_dimensions
     calls = []
     def measure(config, *args):
