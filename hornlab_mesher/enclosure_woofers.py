@@ -295,6 +295,28 @@ def validate_woofer_domain(params, enclosure):
         raise control_refusal("woofer x=0 half requires a horn symmetric about x=0", 'Symmetry', 'Choose Full model in Symmetry.', message='The horn is not symmetric across the woofer symmetry plane.')
 
 
+def _box_screen(occ):
+    """Return ``apart(a, b, limit)``: do bounding boxes alone separate two entities?
+
+    An exact OCC distance between two fitted faces can take seconds. Boxes are
+    remembered per entity, so a screen is valid only while the model is not edited.
+    """
+    boxes = {}
+
+    def box(entity):
+        if entity not in boxes:
+            boxes[entity] = np.asarray(occ.getBoundingBox(*entity)).reshape(2, 3)
+        return boxes[entity]
+
+    def apart(a, b, limit):
+        a, b = box(a), box(b)
+        gap = np.maximum(0, np.maximum(a[0]-b[1], b[0]-a[1]))
+        # OCC boxes are exact only to its own tolerances; stay well clear of them.
+        return np.linalg.norm(gap) > limit+.01
+
+    return apart
+
+
 def _fragment_with_glue(gmsh, objects, tools):
     """Use partial glue for coincident assembly joins, restoring caller options."""
     previous = gmsh.option.getNumber("Geometry.OCCBooleanGlue")
@@ -347,7 +369,10 @@ def cut_woofers(built, geometry):
             if math.hypot(w.x_mm-other.x_mm, w.y_mm-other.y_mm) < w.radius_mm+other.radius_mm+CLEARANCE_MM-1e-8:
                 raise control_refusal("woofer apertures overlap or lack 0.1 mm clearance", 'Enclosure and placement', 'Move the woofers farther apart or reduce Radius in Sources and baffle.', message='Two woofer openings overlap or have less than 0.1 mm clearance.')
         disc = _disc(occ, w, z, half)
+        apart = _box_screen(occ)
         for curve in boundary:
+            if apart((2, disc), (1, curve), CLEARANCE_MM):
+                continue
             distance = occ.getDistance(2, disc, 1, curve)[0]
             if not math.isfinite(distance) or distance < CLEARANCE_MM-1e-8:
                 raise control_refusal("woofer aperture lacks 0.1 mm clearance to mouth/flat baffle boundary", 'Enclosure and placement', 'Move the woofer or increase the enclosure margins to leave at least 0.1 mm clearance.', message='A woofer opening is too close to the horn mouth or baffle edge.')
@@ -406,8 +431,11 @@ def cut_woofers(built, geometry):
             segments = {"piston": top}
         # Exact OCC distances also detect deep collars/cones crossing rollback
         # walls. Closure alone cannot detect these overlapping closed surfaces.
+        apart = _box_screen(occ)
         for face in set().union(*segments.values()) | collar:
             for wall in built.surface_groups[1] + built.surface_groups[2]:
+                if apart((2, face), (2, wall), 1e-7):
+                    continue
                 distance = occ.getDistance(2, face, 2, wall)[0]
                 if not math.isfinite(distance) or distance < 1e-7:
                     raise control_refusal("woofer diaphragm/collar intersects horn wall/source", 'Enclosure and placement', 'Move the woofer away from the horn or reduce Recess.', message='A woofer diaphragm or collar intersects the horn.')
