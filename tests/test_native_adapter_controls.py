@@ -10,8 +10,8 @@ from hornlab_mesher.config_parser import ConfigError
 from hornlab_mesher.preview import build_preview_geometry, PreviewOptionsV1
 
 
-def config(points=None):
-    return {"formula":"OSSE-ADAPTER-CONTROLS","mode":"bare","scale":.25,
+def config(points=None,scale=.25):
+    return {"formula":"OSSE-ADAPTER-CONTROLS","mode":"bare","scale":scale,
         "profile":{"L_mm":137,"r0_mm":17,"a_deg":37,"a0_deg":6,"k":1.25,"s":0},
         "throat_adapter":{"mode":"controls","contract_revision":1,"join_t":0,
             "control_points_mm":points or [[-31.7,16.2],[-22.1,16.9],[-9.3,20.4]]},
@@ -150,18 +150,21 @@ def test_actual_small_mesh_has_complete_facet_certificate_and_shared_source(tmp_
     meshio=pytest.importorskip("meshio");gmsh=pytest.importorskip("gmsh")
     from hornlab_mesher.config_builder import build_from_config
     from hornlab_mesher import mesher
+    # The certificate bound is a fixed 0.01 mm, so the facet count grows with the
+    # horn. A small one meets every check below with far fewer triangles.
+    scale=.05;c=config(scale=scale)
     gmsh.initialize(interruptible=False)
     try:
         gmsh.model.add("caller-mesh");point=gmsh.model.occ.addPoint(3,4,5);gmsh.model.occ.synchronize()
         gmsh.option.setNumber("Mesh.MinimumCirclePoints",23)
-        result=build_from_config(config(),tmp_path/"controls.msh")
+        result=build_from_config(c,tmp_path/"controls.msh")
         assert gmsh.model.getCurrent()=="caller-mesh" and gmsh.model.getEntities(0)==[(0,point)]
         assert gmsh.option.getNumber("Mesh.MinimumCirclePoints")==23
         path=tmp_path/"sentinel.msh";path.write_bytes(b"existing")
         calls=[]
         def fail(*args):calls.append(1);raise RuntimeError("injected native builder failure")
         monkeypatch.setattr(mesher,"_dispatch_builder",fail)
-        with pytest.raises(mesher.MesherError,match="injected native builder"):build_from_config(config(),path)
+        with pytest.raises(mesher.MesherError,match="injected native builder"):build_from_config(c,path)
         assert calls==[1] and path.read_bytes()==b"existing"
         assert gmsh.model.getCurrent()=="caller-mesh" and gmsh.model.getEntities(0)==[(0,point)]
         assert gmsh.option.getNumber("Mesh.MinimumCirclePoints")==23
@@ -170,19 +173,19 @@ def test_actual_small_mesh_has_complete_facet_certificate_and_shared_source(tmp_
     mesh=meshio.read(result.mesh_path);t=mesh.get_cells_type("triangle");p=mesh.points
     g=mesh.get_cell_data("gmsh:physical","triangle");s=t[g==2]
     area=np.linalg.norm(np.cross(p[s[:,1]]-p[s[:,0]],p[s[:,2]]-p[s[:,0]]),axis=1).sum()/2
-    assert area/(math.pi*(16.2*.25)**2)>.96
+    assert area/(math.pi*(16.2*scale)**2)>.96
     assert set(mesh.get_cell_data("gmsh:geometrical","triangle")[g==1])==set(sum(result.metadata["controlsBranchSurfaceTags"].values(),[]))
     edges=np.sort(np.concatenate((t[:,[0,1]],t[:,[1,2]],t[:,[2,0]])),axis=1)
     unique,count=np.unique(edges,axis=0,return_counts=True)
     assert count.max()==2
-    np.testing.assert_allclose(p[unique[count==1]][...,2],(.25*(31.7+137)),rtol=0,atol=1e-7)
-    join=unique[np.all(np.abs(p[unique][...,2]-.25*31.7)<1e-7,axis=1)]
+    np.testing.assert_allclose(p[unique[count==1]][...,2],(scale*(31.7+137)),rtol=0,atol=1e-7)
+    join=unique[np.all(np.abs(p[unique][...,2]-scale*31.7)<1e-7,axis=1)]
     assert len(join)>=16
     source_edges=np.sort(np.concatenate((s[:,[0,1]],s[:,[1,2]],s[:,[2,0]])),axis=1)
     source_unique,source_count=np.unique(source_edges,axis=0,return_counts=True)
     rim_nodes=np.unique(source_unique[source_count==1])
     assert len(rim_nodes)>=16
-    np.testing.assert_allclose(np.hypot(p[rim_nodes,0],p[rim_nodes,1]),16.2*.25,rtol=0,atol=1e-7)
+    np.testing.assert_allclose(np.hypot(p[rim_nodes,0],p[rim_nodes,1]),16.2*scale,rtol=0,atol=1e-7)
     assert np.all(np.cross(p[s[:,1]]-p[s[:,0]],p[s[:,2]]-p[s[:,0]])[:,2]>0)
 
 
@@ -219,16 +222,32 @@ gmsh.finalize()
     assert result.returncode==0,result.stdout+result.stderr
 
 
-@pytest.mark.parametrize("section,key,value",[("root","axial_scale",1),("root","terminating_arc",None),
-    ("root","parameters",{}),("profile","n",4),("profile","s",1),("profile","formula","OSSE"),
-    ("mesh","wall_thickness_mm",1),("mesh","topology_mode","legacy"),("mesh","surface_fit","approximate"),
-    ("mesh","allow_large_mesh","false"),("mesh","scale_to_metres",1),("mesh","max_triangles",10.),
-    ("mesh","throat_res_mm",True),("mesh","quadrants",12),("source","source_shape",1),
-    ("source","source_auto_angle_deg",0),("source","source_curv",0),("root","scale",float("nan")),
-    ("root","vertical_offset_mm",100001)])
-def test_unsupported_original_controls_refuse(section,key,value):
+REFUSED_CONTROLS={
+    "axial, controls is not supported yet":[("root","axial_scale",1)],
+    "arc, controls is not supported yet":[("root","terminating_arc",None)],
+    "unsupported {section} fields: {key}":[("root","parameters",{}),("profile","n",4),
+        ("source","source_auto_angle_deg",0),("source","source_curv",0)],
+    "full unterminated body and a flat native source":[("profile","s",1),("source","source_shape",1)],
+    "must agree with the native formula marker":[("profile","formula","OSSE")],
+    "only bare, zero-wall geometry":[("mesh","wall_thickness_mm",1)],
+    "acoustic topology with an interpolating fit":[("mesh","topology_mode","legacy"),("mesh","surface_fit","approximate")],
+    "{key} must be a boolean":[("mesh","allow_large_mesh","false"),("mesh","scale_to_metres",1)],
+    "{key} must be a positive integer":[("mesh","max_triangles",10.)],
+    "{key} must be a finite scalar":[("mesh","throat_res_mm",True),("root","scale",float("nan"))],
+    "quadrants must be exactly 1234":[("mesh","quadrants",12)],
+    "placement exceed 100000 mm":[("root","vertical_offset_mm",100001)],
+}
+
+
+def test_the_unchanged_refusal_recipe_is_valid():
+    assert resolve_geometry(config()).geometry.controls_meridian is not None
+
+
+@pytest.mark.parametrize("refusal,section,key,value",[
+    (refusal.format(section=row[0],key=row[1]),*row) for refusal,rows in REFUSED_CONTROLS.items() for row in rows])
+def test_unsupported_original_controls_refuse(refusal,section,key,value):
     c=config();target=c if section=="root" else c[section];target[key]=value
-    with pytest.raises((ConfigError,ValueError)):resolve_geometry(c)
+    with pytest.raises(ConfigError,match=refusal):resolve_geometry(c)
 
 
 @pytest.mark.parametrize("value",[True,False,"0.25",None,float("nan"),float("inf"),10**400])
