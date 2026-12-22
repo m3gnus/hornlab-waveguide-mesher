@@ -975,6 +975,15 @@ def test_infinite_baffle_build_emits_coupled_aperture_contract(tmp_path):
     p2 = points[triangles[aperture, 2]]
     assert float(np.sum(np.cross(p1 - p0, p2 - p0)[:, 2])) < 0.0
 
+    # ATH matches the auto source cap to the throat opening angle; this config
+    # omits Throat.Angle (default 0), so the source must stay flat.
+    source_z = points[np.unique(triangles[tags == 2]), 2]
+    assert len(source_z) > 0
+    assert float(np.ptp(source_z)) < 1.0e-9
+    assert float(np.mean(source_z)) == pytest.approx(
+        -0.001 * result.metadata["cavityDepthMm"]
+    )
+
 
 @pytest.mark.parametrize(
     ("quadrants", "native_symmetry_plane"),
@@ -999,38 +1008,6 @@ def test_infinite_baffle_supports_quadrant_native_symmetry(
     assert result.native_symmetry_plane == native_symmetry_plane
     assert result.native_check_open_edges is True
     assert result.metadata["apertureTag"] == 12
-
-
-def test_auto_source_cap_is_flat_at_zero_throat_angle(tmp_path):
-    # ATH matches the auto source cap to the throat opening angle; the m2
-    # config omits Throat.Angle (default 0), so the source must stay flat.
-    cfg_path = tmp_path / "flat-source.cfg"
-    cfg_path.write_text(
-        ATH_FLAT_OSSE_CFG + "Mesh.AngularSegments = 12\nMesh.LengthSegments = 4\n",
-        encoding="utf-8",
-    )
-
-    result = build_from_config(
-        load_config(cfg_path), tmp_path / "flat-source.msh", allow_large_mesh=True
-    )
-
-    import meshio
-    import numpy as np
-
-    mesh = meshio.read(result.mesh_path)
-    source_tag = next(
-        tag for tag, name in result.physical_groups.items() if name == "SD1D1001"
-    )
-    source_vertex_ids = set()
-    for block, data in zip(mesh.cells, mesh.cell_data.get("gmsh:physical", [])):
-        if block.type != "triangle":
-            continue
-        source_vertex_ids.update(block.data[data == source_tag].ravel().tolist())
-    source_z = mesh.points[sorted(source_vertex_ids), 2]
-    assert float(np.ptp(source_z)) < 1.0e-9
-    assert float(np.mean(source_z)) == pytest.approx(
-        -0.001 * result.metadata["cavityDepthMm"]
-    )
 
 
 def test_build_result_reports_symmetry_hint_for_quadrant_grids(tmp_path):

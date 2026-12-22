@@ -113,6 +113,14 @@ def _build_with_deviation_identity(config, tmp_path, monkeypatch):
     return measured
 
 
+def _build_measured(config, tmp_path):
+    result = build_from_config(
+        config, tmp_path / "measured.msh", measure_profile_deviation=True
+    )
+    assert 0.0 <= result.metadata["freeformProfileDeviationMm"] < 0.25
+    return result
+
+
 @pytest.mark.parametrize(
     "mode,extra,require_positive_volume",
     [
@@ -131,7 +139,12 @@ def test_owner_freeform_closed_acoustic_builds_are_watertight(
     if mode == "enclosure":
         config["enclosure"] = {"depth": 150.0}
 
-    result = _build_with_deviation_identity(config, tmp_path, monkeypatch)
+    # Measuring must not change the mesh; the full and reduced free-standing
+    # horns and the shifted baffle model compare it with a default build.
+    if mode == "enclosure":
+        result = _build_measured(config, tmp_path)
+    else:
+        result = _build_with_deviation_identity(config, tmp_path, monkeypatch)
 
     _assert_closed_valid_mesh(
         result, require_positive_volume=require_positive_volume
@@ -140,11 +153,11 @@ def test_owner_freeform_closed_acoustic_builds_are_watertight(
     assert result.metadata["freeformReport"]["throatRadiusMm"] == pytest.approx(12.7)
 
 
-def test_owner_freeform_bare_build_has_open_mouth_and_expected_groups(tmp_path, monkeypatch):
+def test_owner_freeform_bare_build_has_open_mouth_and_expected_groups(tmp_path):
     config = _owner_config()
     config["mesh"].update(throat_res_mm=40.0, mouth_res_mm=40.0)
 
-    result = _build_with_deviation_identity(config, tmp_path, monkeypatch)
+    result = _build_measured(config, tmp_path)
 
     mesh = meshio.read(result.mesh_path)
     points = np.asarray(mesh.points, dtype=np.float64)

@@ -63,18 +63,6 @@ def test_tight_mouth_envelope_preserves_inner_and_removes_fold(config):
     assert not np.array_equal(grid['outer_grid'], _raw_offset(grid, params['wallThickness']))
 
 
-@pytest.mark.parametrize('config', [ROSSE, CONVERTED], ids=['R-OSSE', 'converted-FREEFORM'])
-def test_tight_mouth_designs_build_closed_meshes(config, tmp_path):
-    result = build_from_config(config, tmp_path / 'tight-mouth.msh')
-    assert not result.metadata.get('outerOffsetFold')
-    _assert_closed_valid_mesh(result, require_positive_volume=True)
-    # P5: the fitted faces themselves keep Wall thickness; the envelope
-    # allowance keeps the wall within about 0.1 mm of what was asked.
-    certificate = result.metadata['outerEnvelopeClearance']
-    assert _wall(config) <= certificate['lowerBoundMm'] <= _wall(config) + 0.11
-    assert result.metadata['outerEnvelopeMeshClearance']['minimumMm'] > 0
-
-
 def test_default_rosse_preview_stays_fast():
     # P1: the envelope must not move the live preview off its normal budget
     # (0.2-1.0 s before envelopes; 23-46 s with the first envelope).
@@ -95,7 +83,14 @@ def test_preview_and_solve_agree_on_the_envelope(config, tmp_path, caplog):
     assert not [r for r in caplog.records if 'self-intersects' in r.getMessage()]
     result = build_from_config(config, tmp_path / 'agree.msh')
     assert not result.metadata.get('outerOffsetFold')
-    assert result.metadata['outerEnvelopeClearance']['lowerBoundMm'] >= _wall(config)
+    _assert_closed_valid_mesh(result, require_positive_volume=True)
+    certificate = result.metadata['outerEnvelopeClearance']
+    assert certificate['lowerBoundMm'] >= _wall(config)
+    if config is not ROSSE_12:
+        # P5: the fitted faces themselves keep Wall thickness; the envelope
+        # allowance keeps the wall within about 0.1 mm of what was asked.
+        assert certificate['lowerBoundMm'] <= _wall(config) + 0.11
+    assert result.metadata['outerEnvelopeMeshClearance']['minimumMm'] > 0
 
 
 # Lips curling back in both radius and z (tmax > 1). tmax 1.2 and 1.5 and a60

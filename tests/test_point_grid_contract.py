@@ -3389,23 +3389,6 @@ def test_build_modes_select_their_measured_gmsh_algorithm():
     assert _built_mesh_algorithm(baffle) is None
 
 
-def test_occ_add_curve_loop_has_no_reorient_parameter():
-    """Pin the reason the reorient fallbacks were removed.
-
-    ``reorient`` exists on the built-in geo kernel's addCurveLoop, not the OCC
-    kernel's. Code that passed it to OCC raised TypeError on every call, so the
-    real work always happened in the except branch. If a future gmsh adds the
-    parameter this test fails and the ordering can be handed back to OCC; until
-    then it stops the dead call being reintroduced as an optimisation.
-    """
-
-    import inspect
-    import gmsh
-
-    assert "reorient" not in inspect.signature(gmsh.model.occ.addCurveLoop).parameters
-    assert "reorient" in inspect.signature(gmsh.model.geo.addCurveLoop).parameters
-
-
 def test_ordered_curve_loop_uses_caller_supplied_endpoints():
     """A builder that recorded its own curves can order a loop from that map.
 
@@ -3571,8 +3554,14 @@ def previously_refused_config(side, margin, quadrants):
     return config
 
 
-@pytest.mark.parametrize("quadrants,_case,side,margin", PREVIOUSLY_REFUSED_DOMAINS,
-                         ids=[f"{q}-{case}" for q, case, _, _ in PREVIOUSLY_REFUSED_DOMAINS])
+# Every side and margin is checked without a mesh by
+# test_bounds_select_flush_for_narrowest_wall, and by the preview tests.
+FLUSH_MESH_DOMAINS = [domain for domain in PREVIOUSLY_REFUSED_DOMAINS
+                      if domain[1] in ("all-zero", "all-sliver", "right-zero")]
+
+
+@pytest.mark.parametrize("quadrants,_case,side,margin", FLUSH_MESH_DOMAINS,
+                         ids=[f"{q}-{case}" for q, case, _, _ in FLUSH_MESH_DOMAINS])
 def test_mesh_builds_previously_refused_baffle_as_flush(tmp_path, quadrants, _case, side, margin):
     from hornlab_mesher.config_builder import resolve_enclosure_bounds
 

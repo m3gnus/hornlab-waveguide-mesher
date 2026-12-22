@@ -127,6 +127,20 @@ def test_formula_assembly(tmp_path, case, shape, recess):
                                        symmetry_snap_axes=(), symmetry_snap_tol_mm=1e-6, is_open_shell=False)
 
 
+def test_an_empty_woofer_list_builds_the_same_cabinet_as_no_list(tmp_path):
+    # Needs no earlier tree, so it also runs when the identity gate below skips.
+    row = next(row for row in BASELINE['cases'].values() if row['config']['formula'] == 'OSSE')
+    config = copy.deepcopy(row['config'])
+    assert 'woofers' not in config['enclosure']
+    absent = build_from_config(config, tmp_path/'absent.msh')
+    config['enclosure']['woofers'] = []
+    empty = build_from_config(config, tmp_path/'empty.msh')
+    assert empty.mesh_path.read_bytes() == absent.mesh_path.read_bytes()
+    for result in (absent, empty):
+        assert result.physical_groups == {int(k): v for k, v in row['physical_groups'].items()}
+        assert result.metadata.get('tag_namespace') == row['tag_namespace']
+
+
 @pytest.fixture(scope='module')
 def horn_only_base(tmp_path_factory):
     from test_freeform_wall_identity import ROOT, archive_tree

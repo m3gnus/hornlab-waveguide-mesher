@@ -319,9 +319,13 @@ def _nonaxisymmetric(kind):
     return config
 
 
-@pytest.mark.parametrize("quadrants", [1, 12, 14, 1234])
-@pytest.mark.parametrize("fit", ["interpolate", "approximate", "auto"])
-@pytest.mark.parametrize("kind", ["morph", "aspect"])
+# ``auto`` builds the interpolate case again, so one sector is enough for it.
+@pytest.mark.parametrize("kind,fit,quadrants", [
+    (kind, fit, quadrants)
+    for kind in ("morph", "aspect")
+    for fit in ("interpolate", "approximate")
+    for quadrants in (1, 12, 14, 1234)
+] + [("morph", "auto", 12)])
 def test_nonaxisymmetric_freestanding_welds_under_every_fit(
     tmp_path, kind, fit, quadrants
 ):
