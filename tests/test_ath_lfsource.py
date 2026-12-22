@@ -1,11 +1,12 @@
 """ATH LFSource import against the measured ten-case corpus (3a oracle)."""
 import re
 
+import numpy as np
 import pytest
 from hornlab_mesher import build_from_config
 from hornlab_mesher.config_parser import parse_text_config, ath_enclosure_sources, ConfigError
 from hornlab_mesher.config_builder import resolve_geometry
-from test_enclosure_woofers import FIXTURES, REFERENCE, assert_corpus_apertures
+from test_enclosure_woofers import FIXTURES, REFERENCE, arrays, assert_corpus_apertures
 
 
 @pytest.mark.parametrize("case", REFERENCE["cases"], ids=lambda c: c["case_id"])
@@ -18,6 +19,24 @@ def test_imported_corpus(tmp_path, case):
         assert woofer.radius_mm == pytest.approx(expected["radius_mm"], abs=.1)
     result = build_from_config(config, tmp_path/"corpus.msh")
     assert_corpus_apertures(result, case, radiator_prefix="ath-lf-")
+    if case["case_id"] in ("b-base", "b-dim4"):
+        # b-base omits DrivingWeight, which ATH reads as a woofer that does not
+        # move; b-dim4 states 1.
+        assert_woofer_drive(result, "ath-lf-B", active=case["case_id"] == "b-dim4")
+
+
+def assert_woofer_drive(result, radiator, *, active):
+    _, _, _, tags, surfaces = arrays(result)
+    sources = {key: tag for key, tag in result.metadata["source_tags"].items() if key.startswith(radiator + "/")}
+    patches = [p for p in result.metadata["assembly"]["patches"] if p["radiator_id"] == radiator]
+    assert patches
+    assert set(sources) == ({p["patch_id"] for p in patches} if active else set())
+    assert 1 not in sources.values()
+    for patch in patches:
+        assert patch["role"] == ("secondary" if active else "rigid")
+        selected = np.isin(surfaces, patch["surface_tags"])
+        assert selected.any()
+        assert set(tags[selected]) == {sources.get(patch["patch_id"], 1)}
 
 
 @pytest.mark.parametrize("dim", ["1,2,3", "1,2,3,0", "1,2,3,nan"])

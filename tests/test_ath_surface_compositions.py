@@ -1,4 +1,5 @@
 """Compositions measured in ATH V2026-09a; authored geometry stays authoritative."""
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -41,6 +42,7 @@ def test_composed_grid_and_complete_rear_match_ath(family, variant):
 @pytest.mark.parametrize('variant', VARIANTS[1:])
 def test_compositions_preview_and_solve_mesh_close_on_the_same_geometry(tmp_path, family, variant):
     import meshio
+    from test_ath_import_preview import assert_closed
     from test_ath_import_surfaces import assert_watertight_after_symmetry
 
     from hornlab_mesher.mesher import build_mesh
@@ -53,8 +55,10 @@ def test_compositions_preview_and_solve_mesh_close_on_the_same_geometry(tmp_path
     preview = build_preview_geometry(cfg, PreviewOptionsV1(lod='coarse', include_curvature=False))
     assert {'horn.inner', 'horn.outer', 'source_cap', 'wall.rear_cap'} <= {s.role for s in preview.surfaces}
     assert all(np.isfinite(s.positions).all() for s in preview.surfaces)
-    mesh = meshio.read(build_mesh(r.geometry, r.density, tmp_path / 'shell.msh', scale_to_metres=False))
     # Undo the measured placement before reflecting the reduced domain.
+    placed = [replace(s, positions=s.positions - [0, r.geometry.vertical_offset_mm, 0]) for s in preview.surfaces]
+    assert_closed(placed, r.geometry)
+    mesh = meshio.read(build_mesh(r.geometry, r.density, tmp_path / 'shell.msh', scale_to_metres=False))
     if variant == 'offset':
         mesh.points[:, 1] -= 17
     assert_watertight_after_symmetry(mesh, r.geometry)
