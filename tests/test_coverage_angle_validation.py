@@ -85,6 +85,16 @@ def test_refinement_catches_narrow_extremum_between_samples(centre, sign, key, b
         builder.build_geometry_params(design)
 
 
+@pytest.mark.parametrize("quadrants", ["1234", "1"])
+def test_a_narrow_peak_beside_a_higher_sampled_one_is_still_refined(quadrants):
+    # The legal 89.8 degree peak at 20 degrees has the highest sample; only the
+    # narrow one at 234.123, which falls between samples, exceeds 90.
+    design = config("89 + 0.8*exp(-((deg(p)-20)/5)^2) + 1.1*exp(-((deg(p)-234.123)/.002)^2)")
+    design["mesh"]["quadrants"] = quadrants
+    with pytest.raises(ConfigError, match=r"\(a\) reaches .*near p = 234.1°"):
+        builder.build_geometry_params(design)
+
+
 @pytest.mark.parametrize("formula", ["OSSE", "R-OSSE"])
 def test_peak_invisible_at_tenth_degree_spacing_is_refused(formula):
     # At 54.0 and 54.1 degrees this rounds to 89; the actual peak is 91.
