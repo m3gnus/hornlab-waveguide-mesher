@@ -301,7 +301,13 @@ class TestBuildIntegration:
             assert output.read_bytes().startswith(b"$MeshFormat")
         assert [path.name for path in tmp_path.iterdir()] == ["mesh.msh"]
 
-    def test_an_unknown_gate_mode_is_refused(self, tmp_path):
+    def test_an_unknown_gate_mode_is_refused(self, tmp_path, monkeypatch):
+        import hornlab_mesher.mesher as mesher
+
+        def build(*_args):
+            raise AssertionError("a misspelled option must be refused before building")
+
+        monkeypatch.setattr(mesher, "_dispatch_builder", build)
         with pytest.raises(MesherError, match="quality_gate"):
             build_mesh_with_info(
                 self._geometry(),
@@ -309,3 +315,4 @@ class TestBuildIntegration:
                 tmp_path / "mesh.msh",
                 quality_gate="warn",
             )
+        assert not list(tmp_path.iterdir())
