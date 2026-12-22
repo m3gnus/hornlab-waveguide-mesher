@@ -86,6 +86,24 @@ def test_native_body_expressions_use_the_scalar_construction_per_meridian(family
 
 
 @pytest.mark.parametrize("family", FAMILIES)
+def test_body_only_profile_functions_refuse_expression_recipes(family):
+    from hornlab_mesher.profile_formulas import calculate_osse, calculate_osse_curve, osse_total_length
+
+    config = recipe(family)
+    config["profile"]["a_deg"] = "40 + 2*cos(2*p)"
+    params = build_geometry_params(config)[0]
+    assert "nativeExpressionConfig" in params
+    # These know only the plain body. Without a refusal they ignore the recipe
+    # and answer for the default horn, 120 mm long with a 12.7 mm throat.
+    refusal = ("exact controls require" if family == "OSSE-ADAPTER-CONTROLS" else
+               "native expression bodies require")
+    for function, args in ((osse_total_length, ()), (calculate_osse, (5, 0)),
+                           (calculate_osse_curve, ([0, 5], 0))):
+        with pytest.raises(ValueError, match=refusal):
+            function(*args, params)
+
+
+@pytest.mark.parametrize("family", FAMILIES)
 def test_native_expression_preview_has_complete_roles_and_keeps_input(family):
     config = recipe(family)
     config["profile"]["a_deg"] = "40 + cos(2*p)"
@@ -141,6 +159,9 @@ def test_native_expression_domain_error_names_the_meridian_and_remedy():
 def test_native_expression_solve_mesh_and_step(family, tmp_path):
     config = recipe(family)
     config["profile"]["a_deg"] = "40 + cos(2*p)"
+    # Joining the spans costs four times as much at the default 32 samples along
+    # the horn, which test_varying_throat_and_length_solve_mesh_and_step keeps.
+    config["mesh"]["length_segments"] = 8
     _assert_mesh_and_step(config, tmp_path)
 
 
@@ -180,6 +201,9 @@ def test_composite_expression_solve_mesh_and_step(mouth, tmp_path):
     config.update(formula="OSSE-NATIVE", axial_scale=1.2,
                   throat_adapter=recipe("OSSE-ADAPTER")["throat_adapter"])
     config["profile"]["a_deg"] = "40 + cos(2*p)"
+    # Joining the spans costs four times as much at the default 32 samples along
+    # the horn, which test_varying_throat_and_length_solve_mesh_and_step keeps.
+    config["mesh"]["length_segments"] = 8
     _assert_mesh_and_step(config, tmp_path)
 
 
