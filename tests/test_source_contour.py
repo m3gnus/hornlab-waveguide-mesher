@@ -18,30 +18,37 @@ from hornlab_mesher.source_contour import (
 )
 
 
-def certified_facet_distance(xyz, distance, tolerance=0.15, n=32):
+def certified_facet_distance(xyz, distance, tolerance=0.15, finest=32):
     """Independent whole-facet bound: exact distance is 1-Lipschitz.
 
-    A barycentric lattice covers each facet with radius <= diameter/32.
-    The largest sampled distance plus that radius bounds every point, rather
-    than reporting only vertices or centroids. Distance uses finite meridians.
+    A barycentric lattice of n steps covers each facet with radius <=
+    diameter/n. The largest sampled distance plus that radius bounds every
+    point, rather than reporting only vertices or centroids. Distance uses
+    finite meridians. Facets a coarse lattice cannot certify get a finer one.
     """
-    uv = np.array([(a / n, b / n) for a in range(n + 1) for b in range(n + 1 - a)])
-    worst = 0
-    for batch in np.array_split(xyz, max(1, len(xyz) // 64 + 1)):
-        samples = (
-            batch[:, 0, None, :]
-            + uv[None, :, 0, None] * (batch[:, 1, None, :] - batch[:, 0, None, :])
-            + uv[None, :, 1, None] * (batch[:, 2, None, :] - batch[:, 0, None, :])
-        )
-        r = np.linalg.norm(samples[:, :, :2], axis=2)
-        z = samples[:, :, 2]
-        diameter = np.max(
-            np.linalg.norm(batch - np.roll(batch, 1, axis=1), axis=2), axis=1
-        )
-        bound = distance(r, z).max(axis=1) + diameter / n
-        worst = max(worst, float(bound.max()))
-    assert worst <= tolerance, (worst, tolerance)
-    return worst
+    assert len(xyz)
+    n = 4
+    while n < finest:
+        n *= 2
+        uv = np.array([(a / n, b / n) for a in range(n + 1) for b in range(n + 1 - a)])
+        bounds = []
+        for batch in np.array_split(xyz, len(xyz) // 1024 + 1):
+            samples = (
+                batch[:, 0, None, :]
+                + uv[None, :, 0, None] * (batch[:, 1, None, :] - batch[:, 0, None, :])
+                + uv[None, :, 1, None] * (batch[:, 2, None, :] - batch[:, 0, None, :])
+            )
+            r = np.linalg.norm(samples[:, :, :2], axis=2)
+            z = samples[:, :, 2]
+            diameter = np.max(
+                np.linalg.norm(batch - np.roll(batch, 1, axis=1), axis=2), axis=1
+            )
+            bounds.append(distance(r, z).max(axis=1) + diameter / n)
+        bounds = np.concatenate(bounds)
+        xyz = xyz[~(bounds <= tolerance)]
+        if not len(xyz):
+            return
+    raise AssertionError((float(bounds.max()), tolerance))
 
 
 def line_distance(a, b):
@@ -176,26 +183,19 @@ def test_actual_mesh_and_reopened_step(model, size, tmp_path):
     tri = mesh.get_cells_type("triangle")
     tags = mesh.get_cell_data("gmsh:physical", "triangle")
     assert len(tri) <= 250000
-    assert len({tuple(sorted(t)) for t in tri}) == len(tri)
+    assert len(np.unique(np.sort(tri, axis=1), axis=0)) == len(tri)
     xyz = pts[tri]
     normals = np.cross(xyz[:, 1] - xyz[:, 0], xyz[:, 2] - xyz[:, 0])
     assert np.all(np.linalg.norm(normals, axis=1) > 1e-12)
-    edges = {}
-    for t in tri:
-        for a, b in zip(t, np.roll(t, -1)):
-            key = tuple(sorted((a, b)))
-            edges[key] = edges.get(key, 0) + 1
-    assert max(edges.values()) == 2
-    boundary = [key for key, n in edges.items() if n == 1]
-    assert not boundary
+    directed = np.concatenate([tri[:, [2, 0]], tri[:, [0, 1]], tri[:, [1, 2]]])
+    _, edge, uses = np.unique(
+        np.sort(directed, axis=1), axis=0, return_inverse=True, return_counts=True
+    )
+    assert np.all(uses == 2)
     # A closed consistently oriented surface must traverse shared edges in
     # opposite directions, not just have two coincident triangles there.
-    directed = {}
-    for t in tri:
-        for a, b in zip(t, np.roll(t, -1)):
-            key = tuple(sorted((a, b)))
-            directed[key] = directed.get(key, 0) + (1 if a < b else -1)
-    assert set(directed.values()) == {0}
+    signs = np.where(directed[:, 0] < directed[:, 1], 1, -1)
+    assert not np.any(np.bincount(edge.ravel(), weights=signs))
     for i, s in enumerate(model.segments):
         mask = tags == manifest["patches"][i]["mesh_tag"]
         assert mask.any()

@@ -403,7 +403,7 @@ def assert_corpus_apertures(result, case, radiator_prefix="lf-"):
                 distance = line_distance(join,(ref['radius'],0))
             else:
                 distance = arc_distance((0,ref['apex_z']-ref['rim_z']),join,(0,ref['sphere_center_z']-ref['rim_z']),direction='cw')
-            certified_facet_distance(xyz,distance,tolerance=.1,n=128)
+            certified_facet_distance(xyz,distance,tolerance=.1,finest=128)
 
 
 def test_asymmetric_enclosure_half_refused(tmp_path):
