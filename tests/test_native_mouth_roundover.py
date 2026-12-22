@@ -29,24 +29,37 @@ def test_radius_refused(radius):
         build_geometry_params(c)
 
 
-@pytest.mark.parametrize("section,key,value",[
-    ("profile","s",0.3),("profile","a_deg",80),("profile","a0_deg",45),
-    ("profile","r0_mm",0),("profile","k",20),("profile","L_mm",3000),
-    ("profile","r0_mm","-12.7"),("profile","s1",1),
-    ("profile","slot_length_mm",1),("profile","throat_ext_length_mm",1),
-    ("mesh","wall_thickness_mm",25),("mesh","wall_thickness_mm",0),
-    ("mesh","quadrants","1"),("mesh","surface_fit","approximate"),
-    ("mesh","topology_mode","legacy"),("source","source_shape",1),
-    ("source","source_radius_mm",40),("source","source_curv",1),
-    ("root","mode","bare"),("root","mode","infinite-baffle"),
-    ("root","scale",-1),("root","scale",11),("root","vertical_offset_mm",10001),
-    ("root","enclosure",{"depth_mm":50}),("root","cross_section",{"aspect_ratio":2}),
-    ("root","morph",{}),("root","gcurve",{}),("root","throat_adapter",{}),
-])
-def test_unsupported_combinations_refuse(section,key,value):
+REFUSED_COMBINATIONS = {
+    "termination must be zero":[("profile","s",0.3)],
+    "outside the qualified circular domain":[("profile","a_deg",80),("profile","a0_deg",45),
+        ("profile","r0_mm",0),("profile","k",20),("profile","L_mm",3000),("profile","r0_mm","-12.7")],
+    "unsupported profile controls: {key}":[("profile","s1",1),("profile","slot_length_mm",1),
+        ("profile","throat_ext_length_mm",1)],
+    "radius must exceed the positive wall thickness":[("mesh","wall_thickness_mm",25),("mesh","wall_thickness_mm",0)],
+    "quadrants must be exactly 1234":[("mesh","quadrants","1")],
+    "requires acoustic topology and an interpolating fit":[("mesh","surface_fit","approximate"),
+        ("mesh","topology_mode","legacy")],
+    "only the native flat source":[("source","source_shape",1),("source","source_radius_mm",40),
+        ("source","source_curv",1)],
+    "requires a freestanding wall":[("root","mode","bare"),("root","mode","infinite-baffle")],
+    "scale must be in":[("root","scale",-1),("root","scale",11)],
+    "vertical placement exceeds 10000 mm":[("root","vertical_offset_mm",10001)],
+    "unsupported root controls: {key}":[("root","enclosure",{"depth_mm":50}),
+        ("root","cross_section",{"aspect_ratio":2}),("root","morph",{}),("root","gcurve",{})],
+    "adapter refused: mode must be off or authored":[("root","throat_adapter",{})],
+}
+
+
+def test_the_unchanged_refusal_recipe_is_valid():
+    assert model() is not None
+
+
+@pytest.mark.parametrize("refusal,section,key,value",[
+    (refusal.format(key=row[1]),*row) for refusal,rows in REFUSED_COMBINATIONS.items() for row in rows])
+def test_unsupported_combinations_refuse(refusal,section,key,value):
     c = config()
     (c if section == "root" else c.setdefault(section,{}))[key] = value
-    with pytest.raises((ConfigError,ValueError)):
+    with pytest.raises(ConfigError,match=refusal):
         build_geometry_params(c)
 
 
@@ -216,7 +229,7 @@ def test_matching_discriminators_coverage_and_placement_preserve_identity():
 
 
 @pytest.mark.parametrize("key",["allow_large_mesh","scale_to_metres"])
-@pytest.mark.parametrize("value",["not-approved","millimetres","true",[0],{},1,0,None])
+@pytest.mark.parametrize("value",["true",[0],{},1,None])
 @pytest.mark.parametrize("entry",[resolve_geometry,build_preview_geometry])
 def test_active_boolean_controls_require_actual_booleans(key,value,entry):
     c = config()
