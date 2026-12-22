@@ -89,10 +89,17 @@ def _step_distances(points, surfaces):
     """Distance to the nearest trimmed face. A projection may land on the
     carrier surface outside the face, for example inside a hole."""
     assert surfaces, "STEP contains no surfaces to compare"
+    boxes = np.array([gmsh.model.getBoundingBox(2, tag) for tag in surfaces]).reshape(-1, 2, 3)
     distances = []
     for point in points:
         best = np.inf
-        for tag in surfaces:
+        # A face is never nearer than its bounding box, so most faces need no
+        # projection once the nearest boxes have been tried.
+        to_box = np.linalg.norm(np.maximum(0, np.maximum(boxes[:, 0] - point, point - boxes[:, 1])), axis=1)
+        for index in np.argsort(to_box, kind="stable"):
+            if to_box[index] >= best:
+                break
+            tag = surfaces[index]
             foot, uv = gmsh.model.getClosestPoint(2, tag, point.tolist())
             distance = np.linalg.norm(np.asarray(foot) - point)
             if distance >= best:

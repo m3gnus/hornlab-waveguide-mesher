@@ -106,6 +106,9 @@ def test_inactive_raw_ath_output_equals_absent_stretch(family, path, tmp_path, e
     config = parse_text_config(cases[name]['config'])
     config['profile'].pop('s1', None)
     config['profile'].pop('s2', None)
+    if family == 'OSSE' and path in ('mesh', 'step'):
+        # The file's own resolutions put 60,000 control points on this wall.
+        config['mesh'].update(throatResolution=16, mouthResolution=32, rearResolution=60)
     # Explicit endpoint ZMapPoints (0,0,1,1) now resolve normally. The published
     # R-OSSE contour turns behind its mouth, so its infinite-baffle mesh/STEP
     # still has a specific geometry refusal rather than a sampling error.
