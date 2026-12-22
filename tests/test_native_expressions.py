@@ -160,7 +160,7 @@ def test_native_expression_solve_mesh_and_step(family, tmp_path):
     config = recipe(family)
     config["profile"]["a_deg"] = "40 + cos(2*p)"
     # Joining the spans costs four times as much at the default 32 samples along
-    # the horn, which test_varying_throat_and_length_solve_mesh_and_step keeps.
+    # the horn. The arc composite and the varying throat and length keep that.
     config["mesh"]["length_segments"] = 8
     _assert_mesh_and_step(config, tmp_path)
 
@@ -201,9 +201,10 @@ def test_composite_expression_solve_mesh_and_step(mouth, tmp_path):
     config.update(formula="OSSE-NATIVE", axial_scale=1.2,
                   throat_adapter=recipe("OSSE-ADAPTER")["throat_adapter"])
     config["profile"]["a_deg"] = "40 + cos(2*p)"
-    # Joining the spans costs four times as much at the default 32 samples along
-    # the horn, which test_varying_throat_and_length_solve_mesh_and_step keeps.
-    config["mesh"]["length_segments"] = 8
+    # The arc composite keeps the default 32 samples along the horn. The
+    # roundover one also joins an outer skin, which is far slower there.
+    if mouth == "roundover":
+        config["mesh"]["length_segments"] = 8
     _assert_mesh_and_step(config, tmp_path)
 
 
