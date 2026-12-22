@@ -125,8 +125,11 @@ def test_preview_and_viewport_use_mesh_patches_at_each_lod(name, negative_offset
         gmsh.finalize()
 
 
-@pytest.mark.parametrize('topology,preserve', [('acoustic', False), ('legacy', False), ('legacy', True)])
-@pytest.mark.parametrize('name', ['onr', 'rs1'])
+@pytest.mark.parametrize('topology,preserve,name', [
+    ('acoustic', False, 'onr'), ('acoustic', False, 'rs1'),
+    ('legacy', True, 'onr'), ('legacy', True, 'rs1'),
+    ('legacy', False, 'onr'),  # Builds the acoustic patches; one case covers the choice.
+])
 def test_full_domain_preview_closes_in_each_topology(topology, preserve, name):
     cfg = config(name)
     cfg['mesh'].update(quadrants=1234, topology=topology, preserve_grid=preserve)

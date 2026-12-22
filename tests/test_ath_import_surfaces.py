@@ -86,15 +86,15 @@ def test_negative_offset_uses_the_measured_opus_rule_but_lip_stays_refused():
         resolve_geometry(cfg)
 
 
-@pytest.mark.parametrize("name", CASES + ["ofneg"])
-def test_fixture_normalisation(name):
-    for extension in ("cfg", "csv"):
-        data = (FIXTURES / f"{name}.{extension}").read_bytes()
-        assert b"\r" not in data
-        assert data.endswith(b"\n") and not data.endswith(b"\n\n")
-    if name == "coreabec":
-        assert (FIXTURES / f"{name}.cfg").read_text(encoding="utf-8").startswith(
-            "; Derived from ATH CORE (C) 2026 Marcel Batík, CC-BY-4.0, at-horns.eu/core.html\n")
+def test_fixture_normalisation():
+    assert "coreabec" in CASES
+    for name in CASES + ["ofneg"]:
+        for extension in ("cfg", "csv"):
+            data = (FIXTURES / f"{name}.{extension}").read_bytes()
+            assert b"\r" not in data, (name, extension)
+            assert data.endswith(b"\n") and not data.endswith(b"\n\n"), (name, extension)
+    assert (FIXTURES / "coreabec.cfg").read_text(encoding="utf-8").startswith(
+        "; Derived from ATH CORE (C) 2026 Marcel Batík, CC-BY-4.0, at-horns.eu/core.html\n")
 
 
 def test_core_selection_normals_and_nonmonotonic_lip():
@@ -139,9 +139,14 @@ def test_core_watertight_quadrant_mesh(tmp_path):
     assert np.all(np.isfinite(mesh.points))
 
 
-@pytest.mark.parametrize("name,negative_offset", [("of20", False), ("rs1", False), ("onr", True)])
+# Without a preserved grid, legacy builds the acoustic surfaces; one case per
+# quadrant setting keeps the legacy choice itself covered.
+@pytest.mark.parametrize("name,negative_offset,pathway", [
+    *((name, negative, pathway) for name, negative in [("of20", False), ("rs1", False), ("onr", True)]
+      for pathway in ["acoustic", "legacy-grid"]),
+    ("onr", True, "legacy-wg"),
+])
 @pytest.mark.parametrize("quadrants", ["1", "1234"])
-@pytest.mark.parametrize("pathway", ["acoustic", "legacy-wg", "legacy-grid"])
 def test_all_shell_topologies_are_watertight(tmp_path, name, negative_offset, quadrants, pathway):
     from hornlab_mesher.mesher import build_mesh
     cfg = config(name)
