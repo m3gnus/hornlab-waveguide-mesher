@@ -306,6 +306,44 @@ def test_deep_collar_intersection_refused(tmp_path):
     assert error.value.user_refusal.next_step
 
 
+@pytest.mark.parametrize('side,rise,clear', [
+    # A woofer of radius 50 at (100, 40), from z = -20 up to z = 5.
+    (1.01, None, True), (.99, None, False), (-10., None, False),
+    (None, 1.01, True), (None, .99, False),
+    (.8, .8, True), (.6, .6, False),
+])
+@pytest.mark.parametrize('turn', [(1, 0), (-1, 0), (0, 1), (0, -1), (.6, .8)])
+@pytest.mark.parametrize('above', [False, True])
+def test_a_wall_box_counts_as_clear_only_beyond_the_margin(side, rise, clear, turn, above):
+    """``side`` and ``rise`` are the gaps beside and above or below the woofer."""
+    from types import SimpleNamespace
+    from hornlab_mesher.enclosure_woofers import _clear_of_box
+
+    woofer = SimpleNamespace(x_mm=100., y_mm=40., radius_mm=50.)
+    # A thin box whose nearest corner or edge lies in the direction ``turn``.
+    corner = np.array([100., 40.])+np.array(turn)*(50.+side if side is not None else 0.)
+    far = corner+np.sign(turn)*30
+    low, high = np.minimum(corner, far), np.maximum(corner, far)
+    z = (5.+rise if above else -20.-rise) if rise is not None else -10.
+    bottom, top = (z, z+30) if above else (z-30, z)
+    box = np.array([[*low, bottom], [*high, top]])
+    assert _clear_of_box(woofer, -20., 5., box) is clear
+    assert _clear_of_box(woofer, -20., 5., None) is False
+
+
+def test_only_bspline_walls_are_judged_by_their_box():
+    from types import SimpleNamespace
+    from hornlab_mesher.enclosure_woofers import _trusted_wall_boxes
+
+    kinds = {1: 'BSpline surface', 2: 'Surface of Revolution', 3: 'Torus', 4: 'Plane', 5: 'Unknown'}
+    gmsh = SimpleNamespace(model=SimpleNamespace(
+        getType=lambda dim, tag: kinds[tag],
+        occ=SimpleNamespace(getBoundingBox=lambda dim, tag: (0, 1, 2, 3, 4, 5))))
+    boxes = _trusted_wall_boxes(gmsh, list(kinds))
+    assert set(boxes) == {1}
+    np.testing.assert_array_equal(boxes[1], [[0, 1, 2], [3, 4, 5]])
+
+
 @pytest.mark.parametrize('revolved', ['wall', 'diaphragm'])
 def test_contact_at_the_crest_of_a_revolved_arc_is_refused(revolved):
     """OCC's box for a revolved arc can stop short of the arc's lowest point.
