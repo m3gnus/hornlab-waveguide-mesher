@@ -17,15 +17,16 @@ import numpy as np
 from hornlab_mesher.gmsh_session import operation_model
 from hornlab_mesher.mesh_validation import _edge_direction_stats, _signed_volume
 
-#: Largest accepted difference, as a fraction of the model's size, or of that
-#: size squared or cubed for areas and volumes. A mesh samples curved walls, so
-#: another triangulation moves its measurements a little (Gmsh 4.15.2 and 5.0.0
-#: differ by up to 1.3e-4 on the reference models); a STEP file holds the
-#: surfaces themselves (1e-9). One triangle's area can be below this limit, so
-#: ``rim`` (a lost or detached triangle opens a whole edge) and ``joins`` (a
-#: doubled or turned one) are what catch it.
-MESH_TOLERANCE = 2e-4
-STEP_TOLERANCE = 1e-7
+# Limits are fractions of the model's size, or of that size squared or cubed for
+# areas and volumes.
+#: Outlines and the edges of patches do not depend on how a wall is divided:
+#: Gmsh 4.15.2 and 5.0.0, and macOS arm64 and Linux x86-64, agree within 5e-12.
+EDGE_TOLERANCE = 1e-8
+#: Inside a curved patch another triangulation cuts the wall differently. The
+#: same comparisons reach 3.2e-4. The STEP file checks the wall itself.
+MESH_TOLERANCE = 1e-3
+#: A STEP file holds the surfaces: 1.5e-6 on small blend corners, else 1e-7.
+STEP_TOLERANCE = 1e-5
 
 #: Import settings a caller's open Gmsh session may have changed.
 _IMPORT_OPTIONS = {
@@ -159,7 +160,11 @@ def _match_faces(expected: list[dict[str, Any]], actual: list[dict[str, Any]]) -
 
 
 def shape_differences(expected: dict[str, Any], actual: dict[str, Any], tolerance: float) -> list[str]:
-    """Say where two measurements differ by more than the tolerance."""
+    """Say where two measurements differ by more than ``tolerance``.
+
+    That limit is for what lies inside a patch. ``bounds``, ``rim`` and
+    ``facing`` depend only on edges and use :data:`EDGE_TOLERANCE`.
+    """
     before, after = expected["patches"], actual["patches"]
     if isinstance(before, list):
         if len(before) != len(after):
@@ -173,22 +178,22 @@ def shape_differences(expected: dict[str, Any], actual: dict[str, Any], toleranc
     size = float(np.linalg.norm(high - low))
     found = []
 
-    def check(label: str, old: Any, new: Any, power: int) -> None:
+    def check(label: str, old: Any, new: Any, power: int, allowed: float = tolerance) -> None:
         difference = float(np.abs(np.asarray(old) - np.asarray(new)).max()) / size**power
-        if not difference <= tolerance:
-            found.append(f"{label} differs by {difference:.2e} (allowed {tolerance:.0e})")
+        if not difference <= allowed:
+            found.append(f"{label} differs by {difference:.2e} (allowed {allowed:.0e})")
 
     for name in ("joins", "entities"):
         if expected.get(name) != actual.get(name):
             found.append(f"{name} {expected.get(name)} became {actual.get(name)}")
-    check("bounds", expected["bounds"], actual["bounds"], 1)
+    check("bounds", expected["bounds"], actual["bounds"], 1, EDGE_TOLERANCE)
     check("volume", expected["volume"], actual["volume"], 3)
     if "rim" in expected:
-        check("rim", expected["rim"], actual["rim"], 1)
+        check("rim", expected["rim"], actual["rim"], 1, EDGE_TOLERANCE)
     for name, old, new in pairs:
         check(f"{name} area", old["area"], new["area"], 2)
         check(f"{name} centre", old["centre"], new["centre"], 1)
         check(f"{name} spread", old["spread"], new["spread"], 2)
         if "facing" in old:
-            check(f"{name} facing", old["facing"], new["facing"], 2)
+            check(f"{name} facing", old["facing"], new["facing"], 2, EDGE_TOLERANCE)
     return found

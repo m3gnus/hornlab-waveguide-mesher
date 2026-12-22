@@ -104,7 +104,7 @@ def test_rounded_enclosure_mesh_and_step_bytes(rounded_base_tree, tmp_path, fami
 
 
 def test_the_shape_comparison_accepts_its_reference_and_catches_a_small_change(tmp_path):
-    """Off the freezing platform, a 0.2 mm wider mouth must still fail."""
+    """Off the freezing platform, 0.1 mm at the mouth or mid-wall must still fail."""
     from identity_harness import assert_frozen_artifacts, run_worker
 
     name = 'FREEFORM-example'
@@ -112,11 +112,12 @@ def test_the_shape_comparison_accepts_its_reference_and_catches_a_small_change(t
     changed = json.loads(json.dumps(config))
     for plane in {'profileH', 'profileV'} & changed['profile'].keys():
         point = changed['profile'][plane]['points'][-1]
-        if isinstance(point, dict):
-            point['r'] += 0.1
-        else:
-            point[1] += 0.1
-    for label, item in (('same', config), ('changed', changed)):
+        point[1] += 0.1
+    # Move only the middle of the wall: the outline and rims stay.
+    bulged = json.loads(json.dumps(config))
+    for plane in {'profileH', 'profileV'} & bulged['profile'].keys():
+        bulged['profile'][plane]['points'][1][1] += 0.1
+    for label, item in (('same', config), ('changed', changed), ('bulged', bulged)):
         source = tmp_path / f'{label}.json'
         source.write_text(json.dumps(item))
         run_worker(ROOT, source, tmp_path / label)
@@ -130,3 +131,5 @@ def test_the_shape_comparison_accepts_its_reference_and_catches_a_small_change(t
         compare('changed', 'same')
     with pytest.raises(AssertionError, match='step shape'):
         compare('same', 'changed')
+    with pytest.raises(AssertionError, match='step shape'):
+        compare('same', 'bulged')

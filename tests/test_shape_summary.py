@@ -68,9 +68,9 @@ def nudge(values, index, amount):
 @pytest.mark.parametrize('word,change', [
     ('bounds', lambda s: nudge(s['bounds'][1], 2, 0.1)),
     ('volume', lambda s: s.__setitem__('volume', -s['volume'])),
-    ('area', lambda s: patches_of(s)[0].__setitem__('area', patches_of(s)[0]['area'] * 1.01)),
+    ('area', lambda s: patches_of(s)[0].__setitem__('area', patches_of(s)[0]['area'] * 1.05)),
     ('centre', lambda s: nudge(patches_of(s)[0]['centre'], 0, 0.1)),
-    ('spread', lambda s: nudge(patches_of(s)[0]['spread'], 1, 1.0)),
+    ('spread', lambda s: nudge(patches_of(s)[0]['spread'], 1, 2.0)),
     ('volume', lambda s: s.__setitem__('volume', float('nan'))),
 ])
 def test_each_shared_measurement_is_compared(tmp_path, word, change):
@@ -94,7 +94,7 @@ def damaged(triangles, how):
     ('lost', 'rim'), ('doubled', 'joins'), ('one turned', 'joins'), ('all turned', 'volume'),
     ('detached', 'rim'), ('retagged', 'tags'),
 ])
-def test_damage_smaller_than_the_tolerance_is_caught(tmp_path, how, word):
+def test_damage_to_a_few_triangles_is_caught(tmp_path, how, word):
     whole, _ = write_box(tmp_path, 'box', 10, 20, 30, triangle_mm=1.0)
     source = meshio.read(tmp_path / 'box.msh')
     points, triangles = source.points, source.cells_dict['triangle']
@@ -151,7 +151,8 @@ def test_an_open_session_neither_changes_the_measurement_nor_is_changed(tmp_path
         gmsh.finalize()
 
 
-def test_a_hundredth_of_a_millimetre_is_seen_in_a_step_file(tmp_path):
-    _, step = write_box(tmp_path, 'box', 10, 20, 30)
-    _, longer = write_box(tmp_path, 'longer', 10, 20, 30.01)
-    assert shape_differences(step, longer, STEP_TOLERANCE)
+def test_a_thousandth_of_a_millimetre_on_the_outline_is_seen_in_both_files(tmp_path):
+    before = write_box(tmp_path, 'box', 10, 20, 30)
+    after = write_box(tmp_path, 'longer', 10, 20, 30.001)
+    for old, new, tolerance in zip(before, after, (MESH_TOLERANCE, STEP_TOLERANCE)):
+        assert any('bounds' in line for line in shape_differences(old, new, tolerance))
