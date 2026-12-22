@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import math
-import time
 
 import numpy as np
 import pytest
@@ -133,16 +132,34 @@ FAMILIES = [
 ]
 
 
+@pytest.fixture(scope="module")
+def fine_preview():
+    """The default (fine) preview of a config above, built once and only read."""
+
+    built = {}
+
+    def preview(config):
+        if id(config) not in built:
+            built[id(config)] = build_preview_geometry(config)
+        return built[id(config)]
+
+    return preview
+
+
 @pytest.mark.parametrize("config,expected_roles", FAMILIES)
-def test_fine_preview_contract_for_all_required_families(config, expected_roles):
-    preview = build_preview_geometry(config)
+def test_fine_preview_contract_for_all_required_families(
+    fine_preview, config, expected_roles
+):
+    preview = fine_preview(config)
     by_role = {surface.role: surface for surface in preview.surfaces}
 
     # ``wall.throat_band`` carries the wall's squared-off throat when -- and
     # only when -- the emitted mesh actually breaks tangency there, so it is
-    # the one optional role; everything else is required of every family.
+    # the one optional role, and only of a horn that has an outer wall;
+    # everything else is required of every family.
+    optional = {"wall.throat_band"} if "horn.outer" in expected_roles else set()
     assert expected_roles <= set(by_role)
-    assert set(by_role) <= expected_roles | {"wall.throat_band"}
+    assert set(by_role) <= expected_roles | optional
     assert preview.metadata["api_version"] == "hornlab.preview/1"
     assert preview.metadata["metadata_version"] == "hornlab.preview/1.4"
     assert preview.metadata["units"] == "mm"
@@ -222,8 +239,8 @@ def test_fine_preview_contract_for_all_required_families(config, expected_roles)
         ]
 
 
-def test_rounded_source_cap_is_an_analytic_sphere_not_a_cone_fan():
-    preview = build_preview_geometry(OSSE_FREESTANDING)
+def test_rounded_source_cap_is_an_analytic_sphere_not_a_cone_fan(fine_preview):
+    preview = fine_preview(OSSE_FREESTANDING)
     cap = next(surface for surface in preview.surfaces if surface.role == "source_cap")
     radius = preview.metadata["source_cap_radius_mm"]
     sphere_center = cap.positions[0] - cap.normals[0] * radius
@@ -238,8 +255,8 @@ def test_rounded_source_cap_is_an_analytic_sphere_not_a_cone_fan():
     assert np.allclose(cap.normals, expected_radial, atol=1.0e-12)
 
 
-def test_enclosure_roundover_meets_existing_and_fine_interval_floors():
-    preview = build_preview_geometry(ROSSE_ENCLOSURE)
+def test_enclosure_roundover_meets_existing_and_fine_interval_floors(fine_preview):
+    preview = fine_preview(ROSSE_ENCLOSURE)
     roundover = next(
         surface for surface in preview.surfaces if surface.role == "enclosure.roundover"
     )
@@ -250,8 +267,8 @@ def test_enclosure_roundover_meets_existing_and_fine_interval_floors():
     assert len(roundover.indices) // 3 >= 2 * 12 * 32 * 2
 
 
-def test_flat_icw_source_cap_has_exact_plane_and_normal():
-    preview = build_preview_geometry(ICW_FLAT_BAFFLE)
+def test_flat_icw_source_cap_has_exact_plane_and_normal(fine_preview):
+    preview = fine_preview(ICW_FLAT_BAFFLE)
     cap = next(surface for surface in preview.surfaces if surface.role == "source_cap")
 
     assert cap.shading == "flat"
@@ -275,22 +292,39 @@ def test_identical_calls_have_byte_identical_arrays():
         assert left.curvature_principal.tobytes() == right.curvature_principal.tobytes()
 
 
-def test_stage_two_tolerance_options_are_honored_and_reported():
+def test_stage_two_tolerance_options_are_honored_and_reported(monkeypatch):
+    # Neither value is a preset, so a request that is ignored shows.
+    refinements = []
+    refine = preview_api.adaptive_grid_indices
+
+    def recorded(*args, **kwargs):
+        refinements.append((kwargs["max_chord_error_mm"], kwargs["max_normal_step_deg"]))
+        return refine(*args, **kwargs)
+
+    monkeypatch.setattr(preview_api, "adaptive_grid_indices", recorded)
     preview = build_preview_geometry(
         OSSE_FREESTANDING,
-        PreviewOptionsV1(max_chord_error_mm=0.05, max_normal_step_deg=3.0),
+        PreviewOptionsV1(max_chord_error_mm=0.08, max_normal_step_deg=4.0),
     )
+    assert refinements and set(refinements) == {(0.08, 4.0)}
 
     assert preview.metadata["warnings"] == []
     requested = preview.metadata["requested_fidelity"]
-    assert requested["max_chord_error_mm"] == 0.05
-    assert requested["max_normal_step_deg"] == 3.0
+    assert requested["max_chord_error_mm"] == 0.08
+    assert requested["max_normal_step_deg"] == 4.0
     for achieved in preview.metadata["fidelity"].values():
-        assert achieved["max_chord_error_mm_achieved"] <= 0.05
-        assert achieved["max_normal_step_deg_achieved"] <= 3.0
+        assert achieved["max_chord_error_mm_requested"] == 0.08
+        assert achieved["max_normal_step_deg_requested"] == 4.0
+        assert achieved["max_chord_error_mm_achieved"] <= 0.08
+        assert achieved["max_normal_step_deg_achieved"] <= 4.0
 
 
-def test_surface_include_options_do_not_recompute_or_leak_omitted_roles():
+def test_surface_include_options_do_not_recompute_or_leak_omitted_roles(monkeypatch):
+    def omitted(*_args, **_kwargs):
+        raise AssertionError("work was done for a surface the caller left out")
+
+    for name in ("_source_cap", "_adaptive_plan_intervals", "_enclosure_surfaces"):
+        monkeypatch.setattr(preview_api, name, omitted)
     preview = build_preview_geometry(
         ROSSE_ENCLOSURE,
         PreviewOptionsV1(
@@ -301,7 +335,14 @@ def test_surface_include_options_do_not_recompute_or_leak_omitted_roles():
         ),
     )
 
-    assert [surface.role for surface in preview.surfaces] == ["horn.inner"]
+    (inner,) = preview.surfaces
+    assert inner.role == "horn.inner"
+    assert set(preview.metadata["fidelity"]) == {"horn.inner"}
+    counts = preview.metadata["actual_segment_counts"]
+    assert counts["source_cap_radial"] == 0
+    assert counts["enclosure_roundover_quarter"] == 0
+    assert len(inner.positions) == counts["horn_phi"] * (counts["horn_axial"] + 1)
+    assert int(inner.indices.max()) < len(inner.positions)
 
 
 def test_coarse_floor_roundover_floor_and_target_fidelity():
@@ -329,8 +370,8 @@ def test_coarse_floor_roundover_floor_and_target_fidelity():
         ]
 
 
-def test_freeform_corner_arcs_are_dense_and_flat_rows_remain_sparser():
-    preview = build_preview_geometry(FREEFORM_FREESTANDING)
+def test_freeform_corner_arcs_are_dense_and_flat_rows_remain_sparser(fine_preview):
+    preview = fine_preview(FREEFORM_FREESTANDING)
     sampling = preview.metadata["angular_sampling"]
 
     assert sampling["strategy"] == "stable-union-corner-grid"
@@ -397,17 +438,17 @@ def test_freeform_semantic_station_availability_is_explicit(monkeypatch):
     assert isinstance(semantic["unavailable_additively"], list)
 
 
-def test_fine_osse_machine_local_performance_guard():
-    # Warm imports/allocator state; this is deliberately a generous local guard
-    # against accidental density explosions, not a micro-benchmark.
-    build_preview_geometry(OSSE_FREESTANDING, PreviewOptionsV1(lod="fine"))
-    started = time.perf_counter()
-    build_preview_geometry(OSSE_FREESTANDING, PreviewOptionsV1(lod="fine"))
-    elapsed = time.perf_counter() - started
+def test_fine_osse_grid_stays_within_its_density_budget(fine_preview):
+    """A guard against density explosions, counted rather than timed."""
 
-    # Fidelity is measured on a four-times-denser true-surface reference so
-    # every emitted interval has midpoint/interior evidence.
-    assert elapsed < 0.750, f"fine OSSE preview took {elapsed * 1000.0:.1f} ms"
+    preview = fine_preview(OSSE_FREESTANDING)
+    counts = preview.metadata["actual_segment_counts"]
+    reference = preview.metadata["canonical_reference"]
+
+    assert (reference["axial_rows"], reference["azimuth_rows"]) == (193, 512)
+    assert counts["horn_axial"] <= 64
+    assert counts["horn_phi"] <= 256
+    assert sum(len(surface.positions) for surface in preview.surfaces) <= 40_000
 
 
 ROSSE_FREESTANDING = {
@@ -452,7 +493,9 @@ def test_a_smooth_rosse_fine_preview_does_not_build_the_doubled_reference():
     [(OSSE_FREESTANDING, 193), (FREEFORM_FREESTANDING, 386)],
     ids=["osse", "freeform"],
 )
-def test_families_outside_the_thin_reference_keep_their_density(config, axial_rows):
+def test_families_outside_the_thin_reference_keep_their_density(
+    fine_preview, config, axial_rows
+):
     """Only smooth R-OSSE was measured to select the same grid either way.
 
     FREEFORM's rear cap moved 0.86 mm -- seventeen times the fine chord budget
@@ -460,8 +503,7 @@ def test_families_outside_the_thin_reference_keep_their_density(config, axial_ro
     with. Widening the thin path to either of them fails here.
     """
 
-    fine = build_preview_geometry(config, PreviewOptionsV1(lod="fine"))
-    reference = fine.metadata["canonical_reference"]
+    reference = fine_preview(config).metadata["canonical_reference"]
 
     assert reference["axial_rows"] == axial_rows
     assert reference["escalated"] is False
@@ -616,6 +658,8 @@ def test_orientation_and_winding_contract_across_families_modes_and_lods(config,
     preview = build_preview_geometry(config, PreviewOptionsV1(lod=lod))
     horn_phi = preview.metadata["actual_segment_counts"]["horn_phi"]
     mouth_exit = _mouth_exit_oracle(preview)
+    if config["mode"] == "enclosure":
+        assert "wall.throat_band" not in {surface.role for surface in preview.surfaces}
 
     for surface in preview.surfaces:
         triangles = surface.indices.reshape(-1, 3)
@@ -752,11 +796,11 @@ def test_outer_wall_has_no_throat_crease(config, lod):
     assert _vertex_versus_face_deg(by_role["horn.outer"]) < 8.0
 
 
-@pytest.mark.parametrize("lod", ["coarse", "fine", "inspection"])
-def test_wall_throat_band_is_omitted_when_the_mesh_stays_tangent(lod):
-    """An enclosure horn has no outer shell at all, so no band is invented."""
+def test_an_enclosure_horn_gets_no_throat_band_at_inspection():
+    """It has no outer shell at all. The family contract checks fine, and the
+    orientation matrix every enclosure at every level of detail."""
 
-    preview = build_preview_geometry(ROSSE_ENCLOSURE, PreviewOptionsV1(lod=lod))
+    preview = build_preview_geometry(ROSSE_ENCLOSURE, PreviewOptionsV1(lod="inspection"))
     assert "wall.throat_band" not in {
         surface.role for surface in preview.surfaces
     }

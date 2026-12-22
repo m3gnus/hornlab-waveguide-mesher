@@ -657,8 +657,29 @@ def test_publication_is_one_rename_that_leaves_nothing_beside_the_bundle(
 ):
     _fake_step(monkeypatch)
     target = tmp_path / "exports" / "horn.wglink"
+    synced, moves = [], []
+    sync, move = cad_module._sync_staged_bundle, cad_module._move_path_write_through
+
+    def recorded_sync(staging):
+        sync(staging)
+        synced.append(staging)
+
+    def recorded_move(source, destination, *, replace):
+        # What a crash at this moment would leave: a complete, synced bundle
+        # beside the destination, and nothing at the destination.
+        assert synced == [source]
+        assert source.parent == target.parent
+        assert read_wglink(source)["body"]["file"] == "point-grid.json"
+        assert not target.exists()
+        moves.append((destination, replace))
+        move(source, destination, replace=replace)
+
+    monkeypatch.setattr(cad_module, "_sync_staged_bundle", recorded_sync)
+    monkeypatch.setattr(cad_module, "_move_path_write_through", recorded_move)
 
     write_wglink(_freestanding(), target)
+
+    assert moves == [(target, False)]
 
     assert sorted(path.name for path in target.parent.iterdir()) == ["horn.wglink"]
     assert read_wglink(target)["body"]["file"] == "point-grid.json"

@@ -9,22 +9,28 @@ import pytest
 
 from hornlab_mesher.preview.fidelity import (
     _angle_degrees,
+    _axis_interval_error,
     _phi_derivative,
     resample_grid_vectors,
 )
 
 
 def test_squared_distance_selects_the_same_bit_exact_norm_winner() -> None:
+    # Two end rows at the origin make every row between them its own deviation.
     deltas = np.random.default_rng(716_064).normal(size=(41, 29, 3))
+    points = np.zeros((43, 29, 3))
+    points[1:-1] = deltas
+    normals = np.broadcast_to((0.0, 0.0, 1.0), points.shape)
     norms = np.linalg.norm(deltas, axis=-1)
-    squared = (deltas * deltas).sum(axis=-1)
-    expected_index = int(np.argmax(norms))
-    actual_index = int(np.argmax(squared))
+    row, column = np.unravel_index(int(np.argmax(norms)), norms.shape)
 
-    assert actual_index == expected_index
-    assert float(np.sqrt(squared.reshape(-1)[actual_index])).hex() == float(
-        norms.reshape(-1)[expected_index]
-    ).hex()
+    deviation, normal_step, split, measured = _axis_interval_error(
+        points, normals, 0, 42, axis=0
+    )
+
+    assert measured and normal_step == 0.0
+    assert deviation.hex() == float(norms[row, column]).hex()
+    assert split == 1 + row
 
 
 def _bilinear_oracle(

@@ -152,6 +152,7 @@ def test_native_woofer_geometry_and_density(index, tmp_path):
         tuple(zip([s.id for s in model.segments if s.role == "moving"], weights)),
     )
     manifests = []
+    counts_by_size = []
     for size in (2, 1):
         path = tmp_path / str(size)
         manifest = export_woofer(model, drive, baffle, path, mesh_size_mm=size)
@@ -160,11 +161,14 @@ def test_native_woofer_geometry_and_density(index, tmp_path):
         topology(mesh)
         tags = mesh.get_cell_data("gmsh:physical", "triangle")
         xyz = mesh.points[mesh.get_cells_type("triangle")]
+        assert manifest["density"]["triangle_count"] == len(xyz)
+        counts_by_size.append(len(xyz))
         moving_tags = []
         for i, s in enumerate(model.segments):
             if s.role == "moving":
                 tag = manifest["patches"][i]["mesh_tag"]
                 moving_tags.append(tag)
+                assert np.any(tags == tag), s.id
                 certificate_xyz(
                     xyz[tags == tag], meridian(model, i, np.asarray(baffle.center_mm))
                 )
@@ -206,6 +210,8 @@ def test_native_woofer_geometry_and_density(index, tmp_path):
         assert (path / "geometry.step").read_text().count("CLOSED_SHELL(") == 1
     assert manifests[0]["geometry_sha256"] == manifests[1]["geometry_sha256"]
     assert manifests[0]["mesh_density_sha256"] != manifests[1]["mesh_density_sha256"]
+    # The digest also covers the requested size, so count the triangles too.
+    assert counts_by_size[1] > counts_by_size[0]
     assert [(p["id"], p["advanced_face_indices"]) for p in manifests[0]["patches"]] == [
         (p["id"], p["advanced_face_indices"]) for p in manifests[1]["patches"]
     ]
