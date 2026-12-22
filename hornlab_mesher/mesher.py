@@ -43,6 +43,7 @@ from .mesh_repair_ops import (
     DEGENERATE_MIN_QUALITY,
     WELD_TOLERANCE_MM,
     _compact_unused_vertices as _compact_repair_vertices,
+    _remove_degenerate_triangles_closed,
     _weld_near_duplicate_vertices as _weld_repair_vertices,
 )
 from .native_boundary import NATIVE_MODEL_ATTRIBUTES
@@ -673,7 +674,10 @@ def _postprocess_mesh(
     triangles, phys = _remove_symmetry_plane_slivers(
         points, triangles, phys, symmetry_snap_axes
     )
-    triangles, phys, _ = remove_degenerate_triangles(
+    # A closed shell must stay closed; a bare shell keeps the plain removal.
+    remove = (_remove_degenerate_triangles_closed if open_shell_wall_points_mm is None
+              else remove_degenerate_triangles)
+    triangles, phys, _ = remove(
         points, triangles, phys, min_quality=DEGENERATE_MIN_QUALITY
     )
     if len(triangles) == 0:

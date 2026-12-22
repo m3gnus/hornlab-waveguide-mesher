@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .edges import build_edge_table
+
 WELD_TOLERANCE_MM = 5.0e-3  # 5 micrometres; closes near-duplicate patch nodes
 DEGENERATE_MIN_QUALITY = 1.0e-4  # drops needle slivers that make dense solves singular
 
@@ -42,6 +44,96 @@ def _remove_degenerate_triangles(
         )
         keep &= (0.5 * area2) > (min_quality * longest_sq)
     return triangles[keep], tags[keep], int(np.count_nonzero(~keep))
+
+
+def _flip_needles(
+    points: np.ndarray,
+    triangles: np.ndarray,
+    tags: np.ndarray,
+    *,
+    min_quality: float,
+    max_passes: int = 8,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Flip the long edge of each needle into its neighbour.
+
+    Deleting a needle A-B-C, with C almost on the long edge A-B, opens a hole:
+    the neighbour across A-B no longer meets the two edges A-C and C-B.
+    Splitting that neighbour at C instead closes the surface and moves no
+    vertex. Both halves take the neighbour's tag. A needle without exactly one
+    neighbour across its long edge is left for the caller to delete.
+    """
+    triangles = np.array(triangles, copy=True)
+    tags = np.array(tags, copy=True)
+    for _ in range(max_passes):
+        _, kept, removed = _remove_degenerate_triangles(
+            points, triangles, np.arange(len(triangles)), min_quality=min_quality
+        )
+        if not removed:
+            break
+        flipped = False
+        for needle in np.setdiff1d(np.arange(len(triangles)), kept).tolist():
+            corners = triangles[needle].tolist()
+            if len(set(corners)) < 3:
+                continue
+            a, b, c = max(
+                (tuple(np.roll(corners, -k).tolist()) for k in range(3)),
+                key=lambda t: float(np.sum((points[t[1]] - points[t[0]]) ** 2)),
+            )
+            across = np.flatnonzero(
+                (triangles == a).any(axis=1) & (triangles == b).any(axis=1)
+            )
+            across = across[across != needle]
+            if len(across) != 1 or c in triangles[across[0]]:
+                continue
+            other = int(across[0])
+            row = triangles[other].copy()
+            triangles[needle] = np.where(row == a, c, row)
+            triangles[other] = np.where(row == b, c, row)
+            tags[needle] = tags[other]
+            flipped = True
+        if not flipped:
+            break
+    return triangles, tags
+
+
+def _edge_keys(triangles: np.ndarray, *, uses: str) -> set[tuple[int, int]]:
+    table = build_edge_table(triangles, drop_degenerate=True)
+    mask = table.count == 1 if uses == "free" else table.count > 2
+    return set(zip(table.lo[mask].tolist(), table.hi[mask].tolist()))
+
+
+def _remove_degenerate_triangles_closed(
+    points: np.ndarray,
+    triangles: np.ndarray,
+    tags: np.ndarray,
+    *,
+    min_quality: float,
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """Drop degenerate triangles without opening a surface that was closed.
+
+    The plain removal stands whenever it opens no new edge, so meshes it
+    already handled are returned unchanged.
+    """
+    kept, kept_tags, removed = _remove_degenerate_triangles(
+        points, triangles, tags, min_quality=min_quality
+    )
+    if not removed:
+        return kept, kept_tags, removed
+    free = _edge_keys(triangles, uses="free")
+    opened = _edge_keys(kept, uses="free") - free
+    if not opened:
+        return kept, kept_tags, removed
+    flipped, flipped_tags = _flip_needles(
+        points, triangles, tags, min_quality=min_quality
+    )
+    closed, closed_tags, closed_removed = _remove_degenerate_triangles(
+        points, flipped, flipped_tags, min_quality=min_quality
+    )
+    if len(_edge_keys(closed, uses="free") - free) >= len(opened) or (
+        _edge_keys(closed, uses="shared") - _edge_keys(triangles, uses="shared")
+    ):
+        return kept, kept_tags, removed
+    return closed, closed_tags, closed_removed
 
 
 _WELD_FORWARD_NEIGHBOR_OFFSETS = tuple(
