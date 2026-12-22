@@ -166,3 +166,22 @@ def test_generated_closed_meshes_use_the_closed_removal(monkeypatch, tmp_path):
     assert calls == [1]
     build_from_config({**config, "mode": "bare"}, tmp_path / "bare.msh")
     assert calls == [1]
+
+
+def test_closed_removal_does_not_flip_into_an_inverted_needle():
+    # Two needles share edge 0-1 and the second one is already inverted.
+    points = np.asarray([
+        [0., 0., 0.], [100., 0., 0.], [.5, .001, 0.], [.6, .018, 0.],
+        [50., -50., 0.], [50., 50., 0.], [50., 0., -60.],
+    ])
+    triangles = np.asarray([
+        [0, 1, 2], [1, 0, 3], [0, 2, 5], [2, 1, 5], [0, 4, 3], [3, 4, 1],
+        [4, 0, 6], [1, 4, 6], [5, 1, 6], [0, 5, 6],
+    ], dtype=np.int64)
+    assert mesh_repair._edge_direction_stats(triangles)["free_edges"] == 0
+    kept, _, stats = _closed_removal(points, triangles, np.ones(10, dtype=np.int32))
+    assert stats["free_edges"] > 0  # refused by the closed-shell check, as before
+    corners = points[kept]
+    top = (corners[:, :, 2] == 0.0).all(axis=1)
+    normal_z = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])[:, 2]
+    assert (normal_z[top] > 0.0).all()

@@ -66,8 +66,8 @@ def _flip_needles(
     the neighbour across A-B no longer meets the two edges A-C and C-B.
     Splitting that neighbour at C instead closes the surface and moves no
     vertex. Both halves take the neighbour's tag. A needle is left for the
-    caller to delete when it has no single neighbour across its long edge, or
-    when a half would fold back against the neighbour.
+    caller to delete when it has no single neighbour across its long edge, when
+    that neighbour stays a needle, or when a half would fold back against it.
     """
     # Collapsed rows (welding makes them) are no neighbour to anything.
     distinct = (
@@ -103,6 +103,10 @@ def _flip_needles(
                 continue
             other = int(across[0])
             row = triangles[other].copy()
+            # A needle's own normal is no guide to which way the surface faces;
+            # a later pass can use this neighbour once it has been flipped.
+            if _is_needle(points[row], min_quality):
+                continue
             halves = np.where(row == a, c, row), np.where(row == b, c, row)
             facing = normal(row)
             if any(normal(half) @ facing <= 0.0 for half in halves):
