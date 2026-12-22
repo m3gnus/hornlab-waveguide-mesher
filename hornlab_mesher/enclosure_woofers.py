@@ -295,26 +295,29 @@ def validate_woofer_domain(params, enclosure):
         raise control_refusal("woofer x=0 half requires a horn symmetric about x=0", 'Symmetry', 'Choose Full model in Symmetry.', message='The horn is not symmetric across the woofer symmetry plane.')
 
 
-def _box_screen(occ):
-    """Return ``apart(a, b, limit)``: do bounding boxes alone separate two entities?
+#: How far a wall's box must lie from a woofer before the exact distance is skipped.
+WALL_BOX_MARGIN_MM = 1.0
 
-    An exact OCC distance between two fitted faces can take seconds. Boxes are
-    remembered per entity, so a screen is valid only while the model is not edited.
+
+def _trusted_wall_boxes(gmsh, walls):
+    """Bounding boxes of the walls whose box is known to contain the face.
+
+    OCC boxes a B-spline face by its control points, which enclose it. Its boxes
+    for other curved types can be smaller than the face: by most of a millimetre
+    for surfaces of revolution. Those walls get no box and are always measured.
     """
-    boxes = {}
+    return {tag: np.asarray(gmsh.model.occ.getBoundingBox(2, tag)).reshape(2, 3)
+            for tag in walls if gmsh.model.getType(2, tag) == "BSpline surface"}
 
-    def box(entity):
-        if entity not in boxes:
-            boxes[entity] = np.asarray(occ.getBoundingBox(*entity)).reshape(2, 3)
-        return boxes[entity]
 
-    def apart(a, b, limit):
-        a, b = box(a), box(b)
-        gap = np.maximum(0, np.maximum(a[0]-b[1], b[0]-a[1]))
-        # OCC boxes are exact only to its own tolerances; stay well clear of them.
-        return np.linalg.norm(gap) > limit+.01
-
-    return apart
+def _clear_of_box(w, lowest, z, box):
+    """Is the whole woofer, a cylinder from ``lowest`` up to ``z``, well clear?"""
+    if box is None:
+        return False
+    beside = np.maximum(0, np.maximum(box[0, :2]-(w.x_mm, w.y_mm), (w.x_mm, w.y_mm)-box[1, :2]))
+    radial = max(0, math.hypot(*beside)-w.radius_mm)
+    axial = max(0, lowest-box[1, 2], box[0, 2]-z)
+    return math.hypot(radial, axial) > WALL_BOX_MARGIN_MM
 
 
 def _fragment_with_glue(gmsh, objects, tools):
@@ -345,6 +348,8 @@ def cut_woofers(built, geometry):
     gmsh = require_gmsh()
     occ = gmsh.model.occ
     occ.synchronize()
+    # Taken before any edit; the cuts below replace only planar baffle faces.
+    wall_boxes = _trusted_wall_boxes(gmsh, built.surface_groups[1] + built.surface_groups[2])
     z = built.enclosure_bounds["z_front"]
     front = [(2, t) for t in built.mesh_surface_groups["enclosure"]
              if gmsh.model.getType(2, t) == "Plane" and abs(occ.getCenterOfMass(2, t)[2]-z) < 1e-6]
@@ -369,10 +374,7 @@ def cut_woofers(built, geometry):
             if math.hypot(w.x_mm-other.x_mm, w.y_mm-other.y_mm) < w.radius_mm+other.radius_mm+CLEARANCE_MM-1e-8:
                 raise control_refusal("woofer apertures overlap or lack 0.1 mm clearance", 'Enclosure and placement', 'Move the woofers farther apart or reduce Radius in Sources and baffle.', message='Two woofer openings overlap or have less than 0.1 mm clearance.')
         disc = _disc(occ, w, z, half)
-        apart = _box_screen(occ)
         for curve in boundary:
-            if apart((2, disc), (1, curve), CLEARANCE_MM):
-                continue
             distance = occ.getDistance(2, disc, 1, curve)[0]
             if not math.isfinite(distance) or distance < CLEARANCE_MM-1e-8:
                 raise control_refusal("woofer aperture lacks 0.1 mm clearance to mouth/flat baffle boundary", 'Enclosure and placement', 'Move the woofer or increase the enclosure margins to leave at least 0.1 mm clearance.', message='A woofer opening is too close to the horn mouth or baffle edge.')
@@ -431,11 +433,11 @@ def cut_woofers(built, geometry):
             segments = {"piston": top}
         # Exact OCC distances also detect deep collars/cones crossing rollback
         # walls. Closure alone cannot detect these overlapping closed surfaces.
-        apart = _box_screen(occ)
+        lowest = z+(-w.shape.recess_mm if isinstance(w.shape, PistonShape) else contour.axial_bounds_mm[0])
+        near = [wall for wall in built.surface_groups[1] + built.surface_groups[2]
+                if not _clear_of_box(w, lowest, z, wall_boxes.get(wall))]
         for face in set().union(*segments.values()) | collar:
-            for wall in built.surface_groups[1] + built.surface_groups[2]:
-                if apart((2, face), (2, wall), 1e-7):
-                    continue
+            for wall in near:
                 distance = occ.getDistance(2, face, 2, wall)[0]
                 if not math.isfinite(distance) or distance < 1e-7:
                     raise control_refusal("woofer diaphragm/collar intersects horn wall/source", 'Enclosure and placement', 'Move the woofer away from the horn or reduce Recess.', message='A woofer diaphragm or collar intersects the horn.')

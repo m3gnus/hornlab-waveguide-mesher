@@ -306,6 +306,57 @@ def test_deep_collar_intersection_refused(tmp_path):
     assert error.value.user_refusal.next_step
 
 
+@pytest.mark.parametrize('revolved', ['wall', 'diaphragm'])
+def test_contact_at_the_crest_of_a_revolved_arc_is_refused(revolved):
+    """OCC's box for a revolved arc can stop short of the arc's lowest point.
+
+    A plane that cuts just that crest touches the face while lying outside its
+    box, so a box may not stand in for the exact distance.
+    """
+    import gmsh
+    from types import SimpleNamespace
+    from hornlab_mesher.enclosure_woofers import SketchedShape, cut_woofers
+    from hornlab_mesher.source_contour import (
+        ContourDrive, ContourPoint, ContourSegment, SourceContour,
+    )
+    from hornlab_mesher.source_contour_occ import revolve_contour
+
+    rim, inner, center, arc = 100., 6., 52., 58.
+    height = math.sqrt(arc**2-(rim-center)**2)
+    join = height-math.sqrt(arc**2-(inner-center)**2)
+    crest = height-arc
+    contour = SourceContour('crest', 'rim', (
+        ContourPoint('pole', 0, join), ContourPoint('join', inner, join), ContourPoint('rim', rim, 0),
+    ), (ContourSegment('cap', 'pole', 'join'),
+        ContourSegment('cone', 'join', 'rim', kind='arc', center_mm=(center, height), direction='ccw')))
+
+    gmsh.initialize(interruptible=False)
+    try:
+        gmsh.option.setNumber('General.Verbosity', 1)
+        occ = gmsh.model.occ
+        front = occ.addDisk(0, 0, 0, 300, 300)
+        if revolved == 'diaphragm':
+            wall = occ.addDisk(0, 0, crest+.01, 200, 200)
+            radius, shape = rim, SketchedShape(contour, ContourDrive('lf', (('cap', 1), ('cone', 1))))
+        else:
+            # The same arc turned over: its crest reaches a piston from behind.
+            turned = SourceContour('crest', 'rim', tuple(
+                replace(p, z_mm=-p.z_mm) for p in contour.points), (contour.segments[0], replace(
+                    contour.segments[1], center_mm=(center, -height), direction='cw')))
+            wall = revolve_contour(occ, turned, (0, 0, -5+crest+.01))[1]['cone']
+            radius, shape = rim+20, PistonShape(5)
+        built = SimpleNamespace(
+            surface_groups={1: [wall], 2: [], 3: [front]}, mesh_surface_groups={'enclosure': [front]},
+            enclosure_bounds={'z_front': 0., 'z_back': -400.}, metadata={})
+        geometry = SimpleNamespace(
+            closed=True, symmetry_planes=(), vertical_offset_mm=0., enclosure=SimpleNamespace(
+            ath_lf_envelope=False, woofers=(EnclosureWoofer('lf-a', 0, 0, radius, shape),)))
+        with pytest.raises(UserRefusal, match='intersects horn wall'):
+            cut_woofers(built, geometry)
+    finally:
+        gmsh.finalize()
+
+
 def test_immutable_typed_contract_and_unique_ids():
     geometry = resolve_geometry(assembly_config()).geometry
     w = geometry.enclosure.woofers[0]
