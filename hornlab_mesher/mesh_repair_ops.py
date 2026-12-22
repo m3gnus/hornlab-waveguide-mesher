@@ -46,37 +46,53 @@ def _remove_degenerate_triangles(
     return triangles[keep], tags[keep], int(np.count_nonzero(~keep))
 
 
+def _is_needle(corners: np.ndarray, min_quality: float) -> bool:
+    _, _, removed = _remove_degenerate_triangles(
+        corners, np.asarray([[0, 1, 2]]), np.zeros(1), min_quality=min_quality
+    )
+    return bool(removed)
+
+
 def _flip_needles(
     points: np.ndarray,
     triangles: np.ndarray,
     tags: np.ndarray,
     *,
     min_quality: float,
-    max_passes: int = 8,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Flip the long edge of each needle into its neighbour.
 
     Deleting a needle A-B-C, with C almost on the long edge A-B, opens a hole:
     the neighbour across A-B no longer meets the two edges A-C and C-B.
     Splitting that neighbour at C instead closes the surface and moves no
-    vertex. Both halves take the neighbour's tag. A needle without exactly one
-    neighbour across its long edge is left for the caller to delete.
+    vertex. Both halves take the neighbour's tag. A needle is left for the
+    caller to delete when it has no single neighbour across its long edge, or
+    when a half would fold back against the neighbour.
     """
-    triangles = np.array(triangles, copy=True)
-    tags = np.array(tags, copy=True)
-    for _ in range(max_passes):
+    # Collapsed rows (welding makes them) are no neighbour to anything.
+    distinct = (
+        (triangles[:, 0] != triangles[:, 1])
+        & (triangles[:, 1] != triangles[:, 2])
+        & (triangles[:, 2] != triangles[:, 0])
+    )
+    triangles, tags = triangles[distinct].copy(), tags[distinct].copy()
+
+    def normal(row):
+        p, q, r = points[row]
+        return np.cross(q - p, r - p)
+
+    while True:
         _, kept, removed = _remove_degenerate_triangles(
             points, triangles, np.arange(len(triangles)), min_quality=min_quality
         )
-        if not removed:
-            break
-        flipped = False
+        flips = 0
         for needle in np.setdiff1d(np.arange(len(triangles)), kept).tolist():
-            corners = triangles[needle].tolist()
-            if len(set(corners)) < 3:
+            corners = triangles[needle]
+            # An earlier flip in this pass may have replaced this row.
+            if not _is_needle(points[corners], min_quality):
                 continue
             a, b, c = max(
-                (tuple(np.roll(corners, -k).tolist()) for k in range(3)),
+                (np.roll(corners, -k).tolist() for k in range(3)),
                 key=lambda t: float(np.sum((points[t[1]] - points[t[0]]) ** 2)),
             )
             across = np.flatnonzero(
@@ -87,13 +103,19 @@ def _flip_needles(
                 continue
             other = int(across[0])
             row = triangles[other].copy()
-            triangles[needle] = np.where(row == a, c, row)
-            triangles[other] = np.where(row == b, c, row)
+            halves = np.where(row == a, c, row), np.where(row == b, c, row)
+            facing = normal(row)
+            if any(normal(half) @ facing <= 0.0 for half in halves):
+                continue
+            triangles[needle], triangles[other] = halves
             tags[needle] = tags[other]
-            flipped = True
-        if not flipped:
-            break
-    return triangles, tags
+            flips += 1
+        # Each useful pass leaves fewer needles; stop when one does not.
+        remaining = _remove_degenerate_triangles(
+            points, triangles, np.arange(len(triangles)), min_quality=min_quality
+        )[2]
+        if not flips or not remaining or remaining >= removed:
+            return triangles, tags
 
 
 def _edge_keys(triangles: np.ndarray, *, uses: str) -> set[tuple[int, int]]:

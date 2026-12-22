@@ -102,3 +102,67 @@ def test_closed_removal_matches_the_plain_one_when_no_edge_opens():
     plain = normals.remove_degenerate_triangles(points, triangles, tags, **args)
     closed = mesh_repair_ops._remove_degenerate_triangles_closed(points, triangles, tags, **args)
     assert plain[0].tolist() == closed[0].tolist() and plain[1].tolist() == closed[1].tolist()
+
+
+def _closed_removal(points, triangles, tags):
+    kept, kept_tags, _ = mesh_repair_ops._remove_degenerate_triangles_closed(
+        points, triangles, tags, min_quality=1e-4
+    )
+    return kept, kept_tags, mesh_repair._edge_direction_stats(kept)
+
+
+def test_closed_removal_ignores_collapsed_rows_and_keeps_paired_tags():
+    points, triangles, tags = _closed_box_with_a_needle()
+    triangles = np.vstack((triangles, [[0, 0, 1]]))
+    tags = np.append(tags, 9).astype(np.int32)
+    kept, kept_tags, stats = _closed_removal(points, triangles, np.column_stack((tags, tags + 10)))
+    assert (stats["free_edges"], stats["nonmanifold_edges"]) == (0, 0)
+    assert kept_tags.shape == (len(kept), 2)
+    assert (kept_tags[:, 1] == kept_tags[:, 0] + 10).all() and 9 not in kept_tags
+
+
+def test_closed_removal_repairs_a_chain_of_needles():
+    n = 20
+    line = [[10.0 * k / (n + 1), 1.0e-5 * (k % 2 + 1), 0.0] for k in range(1, n + 1)]
+    points = np.asarray([[0., 0., 0.], [10., 0., 0.], [5., 8., 0.], [5., 3., 7.], *line])
+    chain = [0, *range(4, 4 + n), 1]
+    base = [[p, 2, q] for p, q in zip(chain, chain[1:])]
+    needles = [[0, q, r] for q, r in zip(chain[1:], chain[2:])]
+    triangles = np.asarray(base + needles + [[0, 1, 3], [1, 2, 3], [2, 0, 3]], dtype=np.int64)
+    assert mesh_repair._edge_direction_stats(triangles)["free_edges"] == 0
+    _, _, stats = _closed_removal(points, triangles, np.ones(len(triangles), dtype=np.int32))
+    assert (stats["free_edges"], stats["nonmanifold_edges"], stats["inconsistent_edges"]) == (0, 0, 0)
+
+
+def test_closed_removal_does_not_fold_the_neighbour():
+    # The neighbour's angle at A is almost straight, so C lies outside it.
+    points = np.asarray([
+        [0., 0., 0.], [20., 0., 0.], [-10., -.3, 0.], [.05, .0039, 0.], [5., 2., -8.],
+    ])
+    neighbour = np.asarray([0, 2, 1])
+    triangles = np.asarray([
+        [0, 1, 3], neighbour, [0, 3, 4], [3, 1, 4], [1, 2, 4], [2, 0, 4],
+    ], dtype=np.int64)
+    # Built with the needle first; every edge is shared by two triangles.
+    assert mesh_repair._edge_direction_stats(triangles)["free_edges"] == 0
+    kept, _, stats = _closed_removal(points, triangles, np.ones(6, dtype=np.int32))
+    plain = normals.remove_degenerate_triangles(
+        points, triangles, np.ones(6, dtype=np.int32), min_quality=1e-4)[0]
+    assert kept.tolist() == plain.tolist()
+    assert stats["free_edges"] == 3  # the closed-shell check still refuses it
+
+
+def test_generated_closed_meshes_use_the_closed_removal(monkeypatch, tmp_path):
+    from hornlab_mesher.config_builder import build_from_config
+
+    calls = []
+    original = mesher._remove_degenerate_triangles_closed
+    monkeypatch.setattr(mesher, "_remove_degenerate_triangles_closed",
+                        lambda *a, **k: calls.append(1) or original(*a, **k))
+    config = {"formula": "OSSE", "profile": {"L": 60, "r0": 12.7, "a0": 15.5, "a": 45, "k": 1, "s": 0},
+              "mesh": {"quadrants": "1", "angular_segments": 16, "length_segments": 8,
+                       "wall_thickness_mm": 5}}
+    build_from_config({**config, "mode": "freestanding"}, tmp_path / "closed.msh")
+    assert calls == [1]
+    build_from_config({**config, "mode": "bare"}, tmp_path / "bare.msh")
+    assert calls == [1]
