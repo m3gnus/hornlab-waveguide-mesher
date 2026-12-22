@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextvars
 import logging
 import math
+from itertools import chain
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -275,7 +276,7 @@ def _meridian_strip_bounds(inner, outer, threshold):
     ohalf = np.linalg.norm(ohi - olo, axis=1) / 2
     neighbors = tree.query_ball_point((olo + ohi) / 2, threshold + ohalf + ihalf + oallow + iallow.max())
     oi = np.repeat(np.arange(len(obox)), [len(n) for n in neighbors])
-    ii = np.fromiter((i for n in neighbors for i in n), dtype=int, count=len(oi))
+    ii = np.fromiter(chain.from_iterable(neighbors), dtype=int, count=len(oi))
     gap = np.maximum(0, np.maximum(ilo[ii] - ohi[oi], olo[oi] - ihi[ii]))
     keep = np.linalg.norm(gap, axis=1) - oallow[oi] - iallow[ii] < threshold
     oi, ii = oi[keep], ii[keep]
@@ -338,7 +339,7 @@ def _unit_pairs(ocorners, oallow, icorners, iallow, threshold):
     neighbors = cKDTree(ic).query_ball_point(
         oc, threshold + orad + oallow + float(ir.max() + iallow.max()))
     oi = np.repeat(np.arange(len(oc)), [len(n) for n in neighbors])
-    ii = np.fromiter((i for n in neighbors for i in n), dtype=int, count=len(oi))
+    ii = np.fromiter(chain.from_iterable(neighbors), dtype=int, count=len(oi))
     sphere = np.linalg.norm(oc[oi] - ic[ii], axis=1) - orad[oi] - ir[ii] - oallow[oi] - iallow[ii]
     oi, ii = oi[sphere < threshold], ii[sphere < threshold]
     normals = _unit_normals(ocorners)
