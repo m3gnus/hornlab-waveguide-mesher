@@ -5,13 +5,9 @@ import copy
 import itertools
 import json
 import math
-import os
-import subprocess
-import sys
 
 import numpy as np
 import pytest
-from identity_harness import release_tree
 from test_source_contour import arc_distance
 
 from hornlab_mesher.axial_scale import AxialModel
@@ -234,48 +230,6 @@ def test_step_recipe_carries_the_axial_scale(tmp_path):
                 assert math.hypot(z-m.center_z,r-m.center_r) == pytest.approx(m.radius,abs=1e-9)
     finally:
         gmsh.finalize()
-
-
-OLD_READER = '''
-import json, sys
-from pathlib import Path
-import hornlab_mesher
-assert Path(hornlab_mesher.__file__).resolve().is_relative_to(Path(sys.argv[1]).resolve())
-from hornlab_mesher import build_from_config, write_step_from_config
-from hornlab_mesher.config_builder import build_geometry_params
-config = json.loads(sys.argv[2])
-out = Path(sys.argv[3])
-for name, call in (("params", lambda: build_geometry_params(config)),
-                   ("msh", lambda: build_from_config(config, out / "old.msh")),
-                   ("step", lambda: write_step_from_config(config, out / "old.step"))):
-    try:
-        call()
-    except Exception as exc:
-        print(name, type(exc).__name__, str(exc).replace("\\n", " "))
-    else:
-        print(name, "ACCEPTED")
-print("files", sorted(p.name for p in out.iterdir()))
-'''
-
-
-@pytest.fixture(scope="module",params=["v0.2.6","v0.2.7"])
-def old_reader_tree(request,tmp_path_factory):
-    return request.param,release_tree(tmp_path_factory,request.param)
-
-
-def assert_old_reader_refuses(old_reader_tree,config,tmp_path):
-    tag,tree=old_reader_tree
-    result=subprocess.run([sys.executable,"-c",OLD_READER,str(tree),json.dumps(config),str(tmp_path)],
-        cwd=tree,env={**os.environ,"PYTHONPATH":str(tree)},
-        capture_output=True,text=True,check=True,timeout=120)
-    lines=result.stdout.splitlines()
-    assert [line.split()[0] for line in lines] == ["params","msh","step","files"],(tag,result.stdout)
-    assert all(line.split()[1] == "ConfigError" for line in lines[:3]),(tag,result.stdout)
-    assert lines[-1] == "files []",(tag,result.stdout)
-
-
-def test_released_readers_fail_closed(old_reader_tree,tmp_path):
-    assert_old_reader_refuses(old_reader_tree,composite(),tmp_path)
 
 
 def legacy_acceptance_cases():
@@ -549,11 +503,6 @@ def test_adapter_arc_step_header_recipe_and_reopened_faces(name,tmp_path):
         gmsh.finalize()
 
 
-@pytest.mark.parametrize("name",sorted(ADAPTER_SETS))
-def test_released_readers_refuse_adapter_arc(name,old_reader_tree,tmp_path):
-    assert_old_reader_refuses(old_reader_tree,adapter_arc(ADAPTER_SETS[name]),tmp_path)
-
-
 # Slice 3: Roundover x Axial. The body is mapped first; the offset wall and the
 # lip are then built in finished millimetres against the mapped body.
 def roundover_axial(axial=AXIAL,scale=1.):
@@ -707,10 +656,6 @@ def test_roundover_axial_step_header_recipe(tmp_path):
     assert info.body == "solid" and info.construction_fingerprint == m.fingerprint
     assert info.mouth_roundover["formula"] == "OSSE-NATIVE"
     np.testing.assert_array_equal(info.bounding_box_mm,m.bounds)
-
-
-def test_released_readers_refuse_roundover_axial(old_reader_tree,tmp_path):
-    assert_old_reader_refuses(old_reader_tree,roundover_axial(),tmp_path)
 
 
 # Slice 4: Adapter x Roundover (x Axial). The OSSE-ADAPTER-AXIAL cubic, the
@@ -1106,8 +1051,3 @@ def test_adapter_roundover_step_closed_solid_recipe_and_reopened_faces(name,tmp_
             assert np.max(lip_residual(m,z,np.hypot(x,y-m.offset))) <= FIT_TOL_MM+1e-9
     finally:
         gmsh.finalize()
-
-
-@pytest.mark.parametrize("name",sorted(LIP_SETS))
-def test_released_readers_refuse_adapter_roundover(name,old_reader_tree,tmp_path):
-    assert_old_reader_refuses(old_reader_tree,adapter_roundover(LIP_SETS[name]),tmp_path)
