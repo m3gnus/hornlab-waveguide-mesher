@@ -85,7 +85,24 @@ def test_closed_shared_shell(index, artifacts):
         np.bincount(inverse, weights=np.where(edges[:, 0] < edges[:, 1], 1, -1))
     )
     assert len(manifest["channels"]) == 2
-    assert manifest["channels"] == assembly_channels(model, drives)
+    # Written out rather than recomputed: a wrong weight here is a wrong
+    # radiated field. The rigid land between cone and surround has no entry.
+    weights = {
+        "hf": {"horn/dome" if index >= 2 else "horn/piston": 1},
+        "lf": {"woofer/dust-cap": 1, "woofer/cone": -0.5, "woofer/surround": 0}
+        if index >= 2
+        else {"woofer/piston": 1},
+    }
+    assert manifest["channels"] == [
+        {
+            "id": channel,
+            "physical_source_id": source,
+            "source_ids": list(weights[channel]),
+            "patch_weights": weights[channel],
+            "motion": motion,
+        }
+        for channel, source, motion in (("hf", "horn", "normal"), ("lf", "woofer", "axial"))
+    ]
     assert all(n > 0 for n in manifest["shared_join_edge_counts"])
     assert len(manifest["all_face_indices"]) == len(model.patches) + len(
         model.rigid_areas()

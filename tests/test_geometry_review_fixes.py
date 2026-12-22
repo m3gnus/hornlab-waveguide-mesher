@@ -353,6 +353,8 @@ def test_lookup_keeps_a0_for_the_source_cap_and_refuses_a_grid_level_extension()
         "mesh": {"lengthSegments": 8, "angularSegments": 16},
     }
     params, _formula, _mode = build_geometry_params(config)
+    assert params["a0"] == 12.0
+    assert resolve_geometry(config).geometry.source_auto_angle_deg == pytest.approx(12.0)
     build_point_grid(params)
     with pytest.raises(ValueError, match="LOOKUP formula does not support throatExtLength"):
         build_point_grid({**params, "throatExtLength": 20.0})

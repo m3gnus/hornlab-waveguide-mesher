@@ -53,7 +53,7 @@ def test_grid_indices_match_the_scalar_oracle(
 def _orientation_oracle(
     positions: np.ndarray, indices: np.ndarray, normals: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Face vectors and cosines the way the classifier derived them before.
+    """Doubled face areas and cosines the way the classifier derived them before.
 
     ``np.mean`` over the gathered ``(n, 3, 3)`` block, and the cosine computed
     only on the rows with a usable denominator.
@@ -73,7 +73,7 @@ def _orientation_oracle(
         np.einsum("ij,ij->i", face_vectors[usable], average_normal[usable])
         / denominator[usable]
     )
-    return average_normal, cosine
+    return doubled_area, cosine
 
 
 def _random_surface(seed: int, *, degenerate: bool, zero_normal: bool):
@@ -108,27 +108,21 @@ def test_orientation_analysis_matches_the_masked_oracle(
         points, indices, normals = _random_surface(
             seed, degenerate=degenerate, zero_normal=zero_normal
         )
-        expected_normal, expected_cosine = _orientation_oracle(
-            points, indices, normals
-        )
-        triangles = indices.reshape(-1, 3)
-        actual_normal = (
-            normals[triangles[:, 0]]
-            + normals[triangles[:, 1]]
-            + normals[triangles[:, 2]]
-        ) / 3.0
-        assert np.array_equal(
-            actual_normal.view(np.uint64), expected_normal.view(np.uint64)
-        ), "summed vertex normal is not bit-identical to the mean it replaced"
+        area, cosine = _orientation_oracle(points, indices, normals)
+        # The documented rules: a face abstains when it is at most an eighth of
+        # the median positive area, or its cosine is within 1e-10 of zero.
+        tiny = area <= 0.125 * np.median(area[area > 0.0])
+        positive = ~tiny & (cosine > 1.0e-10)
+        negative = ~tiny & (cosine < -1.0e-10)
+        # Neither side is small enough to be excused as a corner singularity.
+        assert min(area[positive].sum(), area[negative].sum()) > 0.1 * area.sum()
 
-        # The classifier itself only publishes counts, so check that the
-        # counts the oracle's cosines imply are the ones it reports.
         analysis = _triangle_orientation_analysis(points, indices, normals)
-        assert analysis.positive_triangles + analysis.negative_triangles + (
-            analysis.abstaining_triangles
-        ) == len(triangles)
-        assert np.count_nonzero(expected_cosine > 0.0) >= analysis.positive_triangles
-        assert np.count_nonzero(expected_cosine < 0.0) >= analysis.negative_triangles
+        assert analysis.positive_triangles == np.count_nonzero(positive)
+        assert analysis.negative_triangles == np.count_nonzero(negative)
+        assert analysis.degenerate_triangles == np.count_nonzero(tiny)
+        assert analysis.abstaining_triangles == np.count_nonzero(~positive & ~negative)
+        assert analysis.singular_triangles == 0
 
 
 def test_orientation_analysis_takes_the_masked_path_when_a_denominator_is_zero() -> None:

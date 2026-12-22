@@ -228,10 +228,24 @@ def test_m1_achieved_silhouette_is_per_surface_and_reports_cap_limiting():
         ),
     )
 
-    for role, fidelity in preview.metadata["fidelity"].items():
-        assert isinstance(fidelity["silhouette_segments_achieved"], int), role
-        if fidelity["silhouette_segments_achieved"] < requested:
-            assert fidelity["vertex_cap_limited"] is True, role
+    fidelity = preview.metadata["fidelity"]
+    achieved = {
+        role: record["silhouette_segments_achieved"] for role, record in fidelity.items()
+    }
+    # Count the segments on the vertices that were emitted: the horn is closed
+    # rings, and this enclosure's side is one ring at the front and one behind.
+    surfaces = {surface.role: surface for surface in preview.surfaces}
+    rows = preview.metadata["actual_segment_counts"]["horn_axial"] + 1
+    horn = len(surfaces["horn.inner"].positions) // rows
+    side = len(surfaces["enclosure.side"].positions) // 2
+    assert horn != side
+    assert achieved["horn.inner"] == horn
+    assert achieved["enclosure.side"] == side
+    assert min(achieved.values()) < requested
+    for role, count in achieved.items():
+        assert isinstance(count, int), role
+        if count < requested:
+            assert fidelity[role]["vertex_cap_limited"] is True, role
 
 
 def test_m2_interval_without_reference_interior_is_explicitly_unmeasured():

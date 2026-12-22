@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import time
 
 import numpy as np
@@ -10,6 +11,7 @@ import pytest
 
 from hornlab_mesher.config_builder import resolve_geometry
 from hornlab_mesher.preview import PreviewOptionsV1, build_preview_geometry
+from hornlab_mesher.preview import api as preview_api
 
 
 OSSE_FREESTANDING = {
@@ -368,8 +370,25 @@ def test_tiny_per_body_cap_degrades_to_valid_cap_limited_surfaces():
         assert accounting["vertex_cap_limited"] is True
 
 
-def test_freeform_semantic_station_availability_is_explicit():
-    preview = build_preview_geometry(FREEFORM_FREESTANDING)
+def test_freeform_semantic_station_availability_is_explicit(monkeypatch):
+    # Different anchors in the two planes, neither of them a row the regular
+    # axial seed would pick anyway.
+    config = copy.deepcopy(FREEFORM_FREESTANDING)
+    config["profile"]["profileH"]["points"][1][0] = 57.0
+    config["profile"]["profileV"]["points"][1][0] = 67.0
+    levels = _captured_master_levels(monkeypatch)
+    preview = build_preview_geometry(config)
+
+    (level,) = levels
+    seeds = set(preview_api._even_indices(len(level.t), _FINE_AXIAL + 1, closed=False))
+    for z_mm in (57.0, 67.0):
+        nearest = int(np.argmin(np.abs(level.t - z_mm / 120.0)))
+        assert nearest not in seeds
+        assert nearest in level.t_indices, f"no preview row at the {z_mm:g} mm anchor"
+    inner = next(s for s in preview.surfaces if s.role == "horn.inner")
+    row_gap = np.max(np.diff(level.t)) * 120.0
+    assert np.min(np.abs(inner.positions[:, 2] - 0.4 * 120.0)) <= row_gap / 2.0
+
     semantic = preview.metadata["semantic_stations"]
 
     assert "FREEFORM cross-section stations" in semantic["inserted_first"]
@@ -448,14 +467,34 @@ def test_families_outside_the_thin_reference_keep_their_density(config, axial_ro
     assert reference["escalated"] is False
 
 
-def test_a_starved_thin_reference_escalates_instead_of_shipping_a_coarser_grid():
+def _captured_master_levels(monkeypatch):
+    """Record every canonical reference a preview samples, unchanged."""
+
+    levels = []
+    sample = preview_api._sample_master_level
+
+    def recorded(*args, **kwargs):
+        levels.append(sample(*args, **kwargs))
+        return levels[-1]
+
+    monkeypatch.setattr(preview_api, "_sample_master_level", recorded)
+    return levels
+
+
+def test_a_starved_thin_reference_escalates_instead_of_shipping_a_coarser_grid(
+    monkeypatch,
+):
     """The thin reference is an attempt, not an assumption.
 
     A tolerance tight enough that refinement exhausts the thin reference must
     produce the grid the dense one would have chosen, not whatever the thin one
-    could reach. Without the escalation the emitted grid is strictly coarser.
+    could reach.
     """
 
+    # A sub-degree request runs against a time budget, and an expired one skips
+    # the escalation on purpose. A busy machine must not decide this test.
+    monkeypatch.setattr(preview_api, "_TIGHT_NORMAL_REFINEMENT_SECONDS", 600.0)
+    levels = _captured_master_levels(monkeypatch)
     demanding = PreviewOptionsV1(
         lod="fine", max_chord_error_mm=0.05, max_normal_step_deg=0.35
     )
@@ -463,9 +502,19 @@ def test_a_starved_thin_reference_escalates_instead_of_shipping_a_coarser_grid()
     reference = preview.metadata["canonical_reference"]
 
     assert reference["escalated"] is True
-    assert reference["axial_rows"] > 4 * 48 + 1
-    # And the escalated build is the one that was going to be built anyway.
-    assert preview.metadata["actual_segment_counts"]["horn_axial"] > 0
+    thin, dense = levels
+    assert len(thin.t) == 4 * _FINE_AXIAL + 1
+    assert reference["axial_rows"] == len(dense.t) == 2 * (len(thin.t) - 1) + 1
+
+    # And the grid that ships is the one chosen from the dense reference.
+    counts = preview.metadata["actual_segment_counts"]
+    assert counts["horn_axial"] == len(dense.t_indices) - 1
+    assert counts["horn_phi"] == len(dense.phi_indices)
+    inner = next(s for s in preview.surfaces if s.role == "horn.inner")
+    np.testing.assert_array_equal(
+        inner.positions,
+        dense.inner[np.ix_(dense.t_indices, dense.phi_indices)].reshape(-1, 3),
+    )
 
 
 def _orientation_config(base, mode):
@@ -800,3 +849,5 @@ def test_freeform_auto_source_cap_averages_the_two_throat_angles():
     expected = build_preview_geometry(both_at_15).metadata["source_cap_radius_mm"]
 
     assert averaged == pytest.approx(expected, rel=1.0e-9)
+    # The sphere through a 12.7 mm throat that leaves it at 15 degrees.
+    assert averaged == pytest.approx(12.7 / math.sin(math.radians(15.0)), rel=1.0e-9)

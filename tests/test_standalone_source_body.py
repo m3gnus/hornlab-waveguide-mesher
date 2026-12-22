@@ -248,29 +248,61 @@ def test_horn_only_helpers_refuse_the_explicit_source_body():
         with pytest.raises(ValueError,match='standalone source'):call()
 
 
-@pytest.mark.parametrize("kind",["hole","bad_tag","source_plane","source_normal","side_normal","outside_envelope","extra_point"])
-def test_candidate_certificate_detects_actual_corruption(kind,tmp_path):
-    import meshio
+@pytest.fixture(scope="module")
+def valid_millimetre_mesh(tmp_path_factory):
+    """One certified body; each test reads its own copy from the file."""
     model=StandaloneSourceGeometry()
-    _,info=build_mesh_with_info(model,output_path=tmp_path/'valid.msh',scale_to_metres=False)
-    mesh=meshio.read(info.path)
+    _,info=build_mesh_with_info(model,output_path=tmp_path_factory.mktemp('body')/'valid.msh',scale_to_metres=False)
+    return model,info.path
+
+
+@pytest.mark.parametrize("kind,reason",[(None,None),
+    ("hole","every edge must have incidence2"),
+    ("bad_tag","exactly rigid tag1 and source tag2"),
+    ("source_plane",r"source plane or \+Z normals"),
+    ("source_normal",r"source plane or \+Z normals"),
+    ("side_normal","side exterior normals"),
+    ("outside_envelope","vertices leave the declared physical envelope"),
+    ("extra_point","unused vertices are not part of the closed body"),
+    # A second closed shell that meets the body at one vertex: every edge is
+    # still shared by two triangles, but it is not one body.
+    ("vertex_contact","one edge-connected shell")])
+def test_candidate_certificate_detects_actual_corruption(kind,reason,valid_millimetre_mesh,tmp_path):
+    import meshio
+    model,valid=valid_millimetre_mesh
+    mesh=meshio.read(valid)
     triangles=mesh.cells[0].data.copy()
     tags=mesh.cell_data['gmsh:physical'][0].copy()
     points=mesh.points.copy()
-    if kind=='hole':
+    if kind is None:pass
+    elif kind=='hole':
         triangles=triangles[:-1];tags=tags[:-1]
     elif kind=='bad_tag':tags[0]=3
-    elif kind=='source_plane':points[triangles[np.flatnonzero(tags==2)[0],0],2]+=.01
+    elif kind=='source_plane':
+        # Down, into the body: a vertex moved up leaves the envelope first.
+        inside=np.setdiff1d(triangles[tags==2],triangles[tags==1])
+        points[inside[0],2]-=.01
     elif kind=='source_normal':
         i=np.flatnonzero(tags==2)[0];triangles[i]=triangles[i,[0,2,1]]
     elif kind=='outside_envelope':points[triangles[0,0],2]=1
     elif kind=='extra_point':points=np.vstack((points,[0.,0.,0.]))
+    elif kind=='vertex_contact':
+        corner=np.flatnonzero(np.isclose(points[:,2],0))[0]
+        n=len(points)
+        points=np.vstack((points,points[corner]*[.9,.9,1]-[[0,0,1],[1,0,2],[0,1,2]]))
+        triangles=np.vstack((triangles,[[corner,n,n+1],[corner,n+1,n+2],[corner,n+2,n],[n,n+2,n+1]]))
+        tags=np.append(tags,[1,1,1,1])
+        edges=np.sort(triangles[:,[[0,1],[1,2],[2,0]]].reshape(-1,2),axis=1)
+        assert set(np.unique(edges,axis=0,return_counts=True)[1])=={2}
     else:
         side=(np.ptp(points[triangles][:,:,2],axis=1)>0)&(tags==1)
         i=np.flatnonzero(side)[0];triangles[i]=triangles[i,[0,2,1]]
     corrupted=meshio.Mesh(points,[('triangle',triangles)],cell_data={'gmsh:physical':[tags]},field_data=mesh.field_data)
     path=tmp_path/'corrupt.msh';meshio.write(path,corrupted,file_format='gmsh22',binary=False)
-    with pytest.raises(MesherError,match='Standalone source mesh refused'):
+    if kind is None:
+        certify_mesh(model,path,'mm')
+        return
+    with pytest.raises(MesherError,match='Standalone source mesh refused: .*'+reason):
         certify_mesh(model,path,'mm')
 
 

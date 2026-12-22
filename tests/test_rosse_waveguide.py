@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 
 from hornlab_mesher import RosseHornGeometry, compute_rosse_profile_points
@@ -30,6 +32,15 @@ def test_compute_rosse_explicit_mrb_overrides_defaults():
     pts_override = compute_rosse_profile_points(override_geom)
     # Default and explicit (m=0.5, r=0.5, b=1) give materially different curves.
     assert not np.allclose(pts_default, pts_override)
+    # A design that leaves them out keeps the curve of the documented values,
+    # and each of the three changes the curve on its own.
+    documented = {"m": 0.85, "r": 0.4, "b": 0.2}
+    np.testing.assert_array_equal(
+        pts_default, compute_rosse_profile_points(replace(default_geom, **documented))
+    )
+    for name, value in (("m", 0.5), ("r", 0.5), ("b", 1.0)):
+        changed = replace(default_geom, **{**documented, name: value})
+        assert not np.allclose(pts_default, compute_rosse_profile_points(changed)), name
 
 
 def test_calculate_rosse_applies_throat_extension_and_slot():
@@ -92,7 +103,7 @@ def test_compute_rosse_profile_points_accepts_throat_extension_dataclass_fields(
     assert points[-1, 0] > 17.0
 
 
-def test_rosse_tmax_truncates_total_profile_when_extension_is_enabled():
+def test_rosse_tmax_truncates_the_main_curve_and_keeps_the_throat_prefix():
     params = {
         "type": "R-OSSE",
         "R": 150.0,
@@ -111,6 +122,13 @@ def test_rosse_tmax_truncates_total_profile_when_extension_is_enabled():
     expected = calculate_rosse(0.5, 0.0, params)
     assert np.allclose(points[-1], expected)
     assert points[-1, 1] < 150.0
+
+    # The 12 mm extension and 5 mm slot stay whole: the mouth is the plain
+    # horn's halfway point, moved 17 mm forward at the same radius.
+    prefix = ("throatExtLength", "throatExtAngle", "slotLength", "tmax")
+    plain = {key: value for key, value in params.items() if key not in prefix}
+    z, radius = calculate_rosse(0.5, 0.0, plain)
+    np.testing.assert_allclose(points[-1], (z + 17.0, radius), rtol=0.0, atol=1.0e-9)
 
 
 def test_rosse_nine_segment_zmap_uses_rosse_table_not_osse_solana():

@@ -741,7 +741,7 @@ def _invalid_cases() -> list[tuple[str, callable]]:
 def test_validation_rejections(message: str, mutate) -> None:
     params = _profiles()
     mutate(params)
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match=re.escape(message)):
         build_freeform_geometry(params)
 
 
@@ -1117,9 +1117,11 @@ def test_report_curve_samples_are_exact_spline_points() -> None:
     }
     geometry = build_freeform_geometry(params)
     samples = geometry.report()["curveSamples"]
-    for plane in ("H", "V"):
+    for plane, fitted in (("H", geometry._profile_h), ("V", geometry._profile_v)):
         rows = samples[plane]
         assert len(rows) == 192
+        np.testing.assert_array_equal(rows, fitted.spline(np.linspace(0.0, 1.0, 192)))
+        assert np.all(np.diff([z for z, _r in rows]) > 0.0)
         assert rows[0][0] == pytest.approx(0.0, abs=1e-9)
         assert rows[0][1] == pytest.approx(12.7, abs=1e-9)
         assert rows[-1][0] == pytest.approx(120.0, abs=1e-9)
