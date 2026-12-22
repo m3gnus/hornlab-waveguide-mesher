@@ -152,6 +152,8 @@ def test_rounded_corner_enclosure(
             assert corner['mesh'][plane]['jumpErrorDeg'] <= .5
             assert corner['mesh'][plane]['maxRadialDeviationMm'] <= .25
             assert corner['occMaxRadialDeviationMm'][plane] <= .25
+    if quadrants == '1234':
+        return  # STEP always holds the full model: the half model exports it.
     path, info = write_step_from_config(config, tmp_path / 'rounded.step')
     assert info.body == 'solid' and info.volume_mm3 > 0
     solids = _reimported_solids(path)
@@ -439,6 +441,8 @@ def test_reduced_corner_mesh_and_step(tmp_path, quadrants, mode, endpoints_only)
     assert len(corners) == (0 if endpoints_only else 1)
     if corners:
         assert len(corners[0]['azimuths']) == 8
+    if quadrants != ('12' if mode == 'enclosure' else '1'):
+        return  # Every symmetry cut exports the same full model.
     from hornlab_mesher import write_step_from_config
     path, info = write_step_from_config(config, tmp_path / f'{quadrants}.step')
     assert path.stat().st_size > 1000

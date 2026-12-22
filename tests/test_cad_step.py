@@ -52,6 +52,15 @@ def _freestanding(**overrides) -> PointGridHornGeometry:
     )
 
 
+@pytest.fixture(scope="module")
+def freestanding_step(tmp_path_factory):
+    """One default open export, shared by the tests that only read it."""
+
+    return write_step(
+        _freestanding(), tmp_path_factory.mktemp("freestanding") / "horn.step"
+    )
+
+
 def _reimported_solids(path: Path) -> list[tuple[int, float]]:
     """Re-read a written STEP and return its (tag, volume) solids."""
 
@@ -107,8 +116,8 @@ def _points_inside(path: Path, probes: list[tuple[float, float, float]]) -> list
             gmsh.finalize()
 
 
-def test_freestanding_exports_a_closed_solid_in_millimetres(tmp_path):
-    path, info = write_step(_freestanding(), tmp_path / "horn.step")
+def test_freestanding_exports_a_closed_solid_in_millimetres(freestanding_step):
+    path, info = freestanding_step
 
     assert info.body == "solid"
     assert info.units == "mm"
@@ -120,8 +129,8 @@ def test_freestanding_exports_a_closed_solid_in_millimetres(tmp_path):
     assert "B_SPLINE_SURFACE" in text
 
 
-def test_step_reimports_as_exactly_one_solid(tmp_path):
-    path, info = write_step(_freestanding(), tmp_path / "horn.step")
+def test_step_reimports_as_exactly_one_solid(freestanding_step):
+    path, info = freestanding_step
 
     solids = _reimported_solids(path)
     assert len(solids) == 1
@@ -129,21 +138,21 @@ def test_step_reimports_as_exactly_one_solid(tmp_path):
     assert volume == pytest.approx(info.volume_mm3, rel=1.0e-9)
 
 
-def test_step_carries_no_loose_surfaces_beside_the_solid(tmp_path):
+def test_step_carries_no_loose_surfaces_beside_the_solid(freestanding_step):
     """Sewing leaves the source faces behind; they must not reach the file.
 
     A Fusion import of an unpruned model shows the solid with every face that
     built it stacked on top as separate surface bodies.
     """
 
-    path, _ = write_step(_freestanding(), tmp_path / "horn.step")
+    path, _ = freestanding_step
 
     text = path.read_text(encoding="utf-8", errors="replace")
     assert "SHELL_BASED_SURFACE_MODEL" not in text
     assert text.count("MANIFOLD_SOLID_BREP") == 1
 
 
-def test_throat_is_an_open_bore_not_a_plug(tmp_path):
+def test_throat_is_an_open_bore_not_a_plug(tmp_path, freestanding_step):
     """The driver membrane is not material; the exported bore runs through.
 
     The sewn acoustic boundary encloses the wall *and* a plug of material
@@ -155,7 +164,7 @@ def test_throat_is_an_open_bore_not_a_plug(tmp_path):
     rear_z = float(np.mean(inner[:, 0, 2])) - 6.0
     on_axis_behind_throat = (0.0, 0.0, 0.5 * rear_z)
 
-    opened, _ = write_step(_freestanding(), tmp_path / "open.step")
+    opened, _ = freestanding_step
     plugged, _ = write_step(
         _freestanding(), tmp_path / "plugged.step", open_throat=False
     )
@@ -164,10 +173,10 @@ def test_throat_is_an_open_bore_not_a_plug(tmp_path):
     assert _points_inside(plugged, [on_axis_behind_throat]) == [True]
 
 
-def test_open_bore_keeps_the_surrounding_wall(tmp_path):
+def test_open_bore_keeps_the_surrounding_wall(freestanding_step):
     """Opening the throat must remove the plug and nothing else."""
 
-    path, _ = write_step(_freestanding(), tmp_path / "horn.step")
+    path, _ = freestanding_step
 
     inside = _points_inside(
         path,
@@ -407,20 +416,29 @@ def test_a_rejected_export_does_not_overwrite_the_target(tmp_path):
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".horn.step")]
 
 
-def test_failed_export_leaves_no_temporary_file_behind(tmp_path):
-    inner = _inner_grid(n_phi=11)
-    geometry = PointGridHornGeometry(
-        inner_points=inner,
-        outer_points=_outer_grid(inner),
-        wall_thickness_mm=6.0,
-        closed=False,
-        symmetry_planes=("x", "y"),
-    )
+def test_failed_export_leaves_no_temporary_file_behind(tmp_path, monkeypatch):
+    """A write that fails half way removes its staging file and its own target."""
 
-    before = set(Path(tmp_path).iterdir())
-    with pytest.raises(MesherError):
-        write_step(geometry)
-    assert set(Path(tmp_path).iterdir()) == before
+    import tempfile
+
+    import gmsh
+
+    during = []
+
+    def failing_write(path):
+        Path(path).write_text("ISO-10303-21;\n")
+        during.extend(sorted(p.name for p in tmp_path.iterdir()))
+        raise OSError("disk full")
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(gmsh, "write", failing_write)
+    with pytest.raises(MesherError, match="STEP export failed: disk full"):
+        write_step(_freestanding())
+    # Both files existed when the write failed: the automatic target and the
+    # partly written staging file beside it.
+    assert len(during) == 2
+    assert all("hornlab-cad-" in name for name in during)
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_enclosure_throat_does_not_bore_through_the_back(tmp_path):
@@ -458,16 +476,16 @@ def test_enclosure_throat_does_not_bore_through_the_back(tmp_path):
     assert _points_inside(path, [(0.0, 0.0, lo[2] - 5.0)]) == [False]
 
 
-def test_freestanding_throat_still_opens(tmp_path):
+def test_freestanding_throat_still_opens(freestanding_step):
     """The enclosure fix must not close the bore where it genuinely opens."""
 
-    path, info = write_step(_freestanding(), tmp_path / "freestanding.step")
+    path, info = freestanding_step
 
     assert info.throat_opened is True
     assert _points_inside(path, [(0.0, 0.0, -5.0)]) == [False]
 
 
-def test_header_follows_the_iso_10303_21_order(tmp_path):
+def test_header_follows_the_iso_10303_21_order(freestanding_step):
     """file_description, then file_name, then file_schema.
 
     OpenCASCADE 7.7 started writing file_name first, so every gmsh from 4.12 on
@@ -475,7 +493,7 @@ def test_header_follows_the_iso_10303_21_order(tmp_path):
     structure and drops the shapes. Pin bumps must not reintroduce it.
     """
 
-    path, _ = write_step(_freestanding(), tmp_path / "header.step")
+    path, _ = freestanding_step
     header = path.read_text().partition("HEADER;")[2].partition("ENDSEC;")[0]
 
     positions = [
