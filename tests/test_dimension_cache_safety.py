@@ -239,3 +239,37 @@ def test_cache_publication_failure_releases_owner_waiters_and_allows_retry(opera
     retry = build_preview_geometry(OSSE_FREESTANDING, options)
     _assert_preview_equal(expected, retry)
     assert retry.metadata['dimensions_status'] == 'current'
+
+
+@pytest.mark.parametrize('exception', [MemoryError, KeyboardInterrupt])
+def test_failed_eviction_leaves_the_cache_as_it_was(exception, monkeypatch):
+    class Cache(OrderedDict):
+        broken = True
+
+        def popitem(self, *args, **kwargs):
+            if self.broken:
+                raise exception('cache-eviction')
+            return super().popitem(*args, **kwargs)
+
+    calls = []
+
+    def measure(snapshot):
+        calls.append(snapshot)
+        return {'mouth_opening': [1, 2], 'horn_overall': [3, 4, 5]}
+
+    cache = Cache((str(key), {}) for key in range(measurement._CACHE_LIMIT))
+    before = list(cache)
+    monkeypatch.setattr(measurement, '_DIMENSIONS_CACHE', cache)
+    monkeypatch.setattr(measurement, 'canonical_dimensions', measure)
+    if exception is KeyboardInterrupt:
+        with pytest.raises(KeyboardInterrupt):
+            measurement.dimension_metadata(OSSE_FREESTANDING, 'fine')
+    else:
+        failed = measurement.dimension_metadata(OSSE_FREESTANDING, 'fine')
+        assert failed['dimensions_status'] == 'unavailable'
+    assert not measurement._IN_FLIGHT
+    assert list(cache) == before
+    assert measurement.dimension_metadata(OSSE_FREESTANDING, 'coarse')['dimensions_status'] == 'pending'
+    cache.broken = False
+    assert measurement.dimension_metadata(OSSE_FREESTANDING, 'fine')['dimensions_status'] == 'current'
+    assert len(calls) == 2

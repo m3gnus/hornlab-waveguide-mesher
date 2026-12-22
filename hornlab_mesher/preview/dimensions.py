@@ -257,15 +257,18 @@ def dimension_metadata(
                     _DIMENSIONS_CACHE[key] = stored
                     if len(_DIMENSIONS_CACHE) > _CACHE_LIMIT:
                         _DIMENSIONS_CACHE.popitem(last=False)
-            except Exception as exc:
-                # Publication can fail after insertion (during eviction). Do
-                # not leave a successful value behind for this failed outcome.
-                result = _unavailable(exc)
-                stored = None
+            except BaseException as exc:
+                # Publication can fail or be interrupted after insertion
+                # (during eviction). Do not leave a successful value behind
+                # for this failed outcome.
                 try:
                     _DIMENSIONS_CACHE.pop(key, None)
                 except Exception:
                     pass
+                if not isinstance(exc, Exception):
+                    raise
+                result = _unavailable(exc)
+                stored = None
             future.set_result(stored if stored is not None else result)
         return result
     except BaseException as exc:
