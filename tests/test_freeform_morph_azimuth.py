@@ -81,6 +81,19 @@ def _triangles(tmp_path, config: dict) -> int:
     return build_from_config(config, tmp_path / "m.msh").n_triangles
 
 
+@pytest.fixture(scope="module")
+def unmorphed_triangles(tmp_path_factory):
+    """Triangle count of each mode's horn without a morph, built once."""
+    counts: dict[str, int] = {}
+
+    def count(mode: str) -> int:
+        if mode not in counts:
+            counts[mode] = _triangles(tmp_path_factory.mktemp("unmorphed"), _config(mode))
+        return counts[mode]
+
+    return count
+
+
 def _inner_grid(morph: dict, **overrides) -> tuple[np.ndarray, np.ndarray]:
     config = _config(morph={**morph, **overrides}, wall=0.0)
     params, _formula, _mode = build_geometry_params(config)
@@ -125,9 +138,11 @@ def test_rectangle_morph_azimuths_are_continuous_across_the_morph_start(
 
 @pytest.mark.parametrize("mode", ["freestanding", "infinite-baffle", "enclosure"])
 @pytest.mark.parametrize("morph", [PILOT_MORPH, UI_MORPH], ids=["ath-style", "ui-corner25"])
-def test_rectangle_morph_builds_at_default_mm(tmp_path, mode, morph) -> None:
+def test_rectangle_morph_builds_at_default_mm(
+    tmp_path, unmorphed_triangles, mode, morph
+) -> None:
     triangles = _triangles(tmp_path, _config(mode, morph))
-    baseline = _triangles(tmp_path, _config(mode))
+    baseline = unmorphed_triangles(mode)
 
     # A morph adds a corner and a wider mouth; it must not multiply the mesh.
     assert 0 < triangles < 2.0 * baseline
@@ -149,11 +164,11 @@ def test_rectangle_morph_triangle_count_is_not_inflated_by_the_corner(tmp_path) 
 
 
 @pytest.mark.parametrize("mode", ["freestanding", "infinite-baffle", "enclosure"])
-def test_sharp_ui_default_builds(tmp_path, mode) -> None:
+def test_sharp_ui_default_builds(tmp_path, unmorphed_triangles, mode) -> None:
     """Corner 0 builds through non-convex outlines, as an OSSE morph does."""
 
     triangles = _triangles(tmp_path, _config(mode, {**UI_MORPH, "morphCorner": 0.0}))
-    baseline = _triangles(tmp_path, _config(mode))
+    baseline = unmorphed_triangles(mode)
 
     assert 0 < triangles < 2.0 * baseline
 

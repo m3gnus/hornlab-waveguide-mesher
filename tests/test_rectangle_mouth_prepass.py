@@ -112,19 +112,18 @@ def test_other_meridians_retain_full_preliminary_grid(monkeypatch, overrides):
 
 
 @pytest.mark.parametrize("fixture_name", ["OS01-default", "OS02-morph-enclosure"])
-def test_existing_fixture_mesh_bytes_match_full_prepass(
-    tmp_path, monkeypatch, fixture_name
-):
-    from hornlab_mesher.config_builder import build_from_config
+def test_existing_fixtures_do_not_take_the_prepass(fixture_name):
+    # No morph, and both mouth dimensions given: neither needs a mouth measured.
+    from hornlab_mesher.config_builder import build_geometry_params
 
     fixture = (
         Path(__file__).parent / f"fixtures/tessellation_report/{fixture_name}.json"
     )
-    config = json.loads(fixture.read_text())
-    actual = build_from_config(config, tmp_path / "prepass.msh")
-    monkeypatch.setattr(sampling, "_use_rectangle_mouth_prepass", lambda *a: False)
-    expected = build_from_config(config, tmp_path / "full.msh")
-    assert actual.mesh_path.read_bytes() == expected.mesh_path.read_bytes()
+    params, formula, _ = build_geometry_params(json.loads(fixture.read_text()))
+    assert formula == "OSSE"
+    assert not sampling._use_rectangle_mouth_prepass(
+        params, formula, *sampling._cross_section(params)
+    )
 
 
 def test_implicit_fixture_mesh_bytes_match_full_prepass(tmp_path, monkeypatch):

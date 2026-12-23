@@ -583,6 +583,10 @@ def osse_length_config(
         raise ValueError("standalone source bodies require their dedicated geometry API, not horn profiles")
     if "terminatingArc" in params:
         raise ValueError("terminating arcs require their complete analytic envelope")
+    if "nativeExpressionConfig" in params:
+        # The recipe replaces the plain body parameters, so everything below
+        # would describe the default horn. All body-only OSSE entries read here.
+        raise ValueError("native expression bodies require their complete meridian surface, not the plain OSSE body")
     raw_L = eval_param(params.get("L"), p, 120.0)
     if not raw_L > 0.0:
         # A zero or negative length used to clamp to 0 and build a plain r0

@@ -44,6 +44,8 @@ def test_profile_members_merge_in_source_order_with_identical_geometry(profile_c
         assert grids[0][key].tobytes() == grids[1][key].tobytes()
 
 
+# ROSSE parses to the same family as R-OSSE, so it adds no third construction.
+@pytest.mark.parametrize("profile_configs", ["OSSE", "R-OSSE"], indirect=True)
 def test_merged_profile_reaches_preview_and_mesh_with_identical_bytes(profile_configs, tmp_path):
     from hornlab_mesher.config_builder import build_from_config
     from hornlab_mesher.preview import PreviewOptionsV1, build_preview_geometry

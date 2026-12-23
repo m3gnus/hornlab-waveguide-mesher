@@ -657,11 +657,57 @@ def test_publication_is_one_rename_that_leaves_nothing_beside_the_bundle(
 ):
     _fake_step(monkeypatch)
     target = tmp_path / "exports" / "horn.wglink"
+    synced, moves = [], []
+    sync, move = cad_module._sync_staged_bundle, cad_module._move_path_write_through
+
+    def recorded_sync(staging):
+        sync(staging)
+        synced.append(staging)
+
+    def recorded_move(source, destination, *, replace):
+        # What a crash at this moment would leave: a complete, synced bundle
+        # beside the destination, and nothing at the destination.
+        assert synced == [source]
+        assert source.parent == target.parent
+        assert read_wglink(source)["body"]["file"] == "point-grid.json"
+        assert not target.exists()
+        moves.append((destination, replace))
+        move(source, destination, replace=replace)
+
+    monkeypatch.setattr(cad_module, "_sync_staged_bundle", recorded_sync)
+    monkeypatch.setattr(cad_module, "_move_path_write_through", recorded_move)
 
     write_wglink(_freestanding(), target)
 
+    assert moves == [(target, False)]
+
     assert sorted(path.name for path in target.parent.iterdir()) == ["horn.wglink"]
     assert read_wglink(target)["body"]["file"] == "point-grid.json"
+
+
+def test_a_failed_sync_publishes_nothing_and_removes_the_staging(monkeypatch, tmp_path):
+    """A full disk while flushing must not leave a bundle that looks complete."""
+
+    _fake_step(monkeypatch)
+    target = tmp_path / "horn.wglink"
+    staged = []
+
+    def failing_sync(staging):
+        staged.append(sorted(path.name for path in staging.iterdir()))
+        raise OSError("no space left on device")
+
+    def no_move(*_args, **_kwargs):
+        raise AssertionError("an unsynced bundle must not be published")
+
+    monkeypatch.setattr(cad_module, "_sync_staged_bundle", failing_sync)
+    monkeypatch.setattr(cad_module, "_move_path_write_through", no_move)
+
+    with pytest.raises(OSError, match="no space left on device"):
+        write_wglink(_freestanding(), target)
+
+    assert len(staged) == 1
+    assert {"wglink.json", "point-grid.json"} <= set(staged[0])
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_a_destination_that_appears_while_staging_is_not_replaced(tmp_path):

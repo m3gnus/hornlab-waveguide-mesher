@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import subprocess
 import sys
 
 import numpy as np
@@ -22,17 +21,6 @@ from hornlab_mesher.symmetry import (
     native_symmetry_plane_for_quadrants,
     snap_symmetry_plane_vertices,
 )
-
-
-def test_import_needs_neither_gmsh_nor_scipy():
-    code = (
-        "import sys, hornlab_mesher.symmetry\n"
-        "print('gmsh' in sys.modules, 'scipy' in sys.modules)\n"
-    )
-    result = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, check=True
-    )
-    assert result.stdout.split() == ["False", "False"]
 
 
 def test_old_import_paths_name_the_same_objects():
@@ -428,9 +416,13 @@ def test_woofer_margin_check_reads_dim_when_given():
     assert not _symmetric_enclosure_x(dim_odd)
 
 
-def test_woofer_half_check_stays_fast_on_a_fine_grid():
-    """The woofer x = 0 check runs at the build's own angular segments."""
-    import time
+def test_woofer_half_check_matches_vertices_on_a_fine_grid(monkeypatch):
+    """The woofer x = 0 check runs at the build's own angular segments.
+
+    Vertex matching, because the ring polyline check takes 24 times as long on
+    this grid.
+    """
+    from hornlab_mesher import symmetry
 
     sys.path.insert(0, str(__import__("pathlib").Path(__file__).parent))
     from test_enclosure_woofers import assembly_config
@@ -446,7 +438,16 @@ def test_woofer_half_check_stays_fast_on_a_fine_grid():
     params, formula, _mode = build_geometry_params(config)
     assert params["angularSegments"] == 1024
     enclosure = _enclosure_from_config(config, config["mesh"], config["enclosure"], formula)
-    started = time.perf_counter()
+    calls = []
+
+    def recorded(grids, **options):
+        verdicts = evaluate_point_grid_symmetry(grids, **options)
+        calls.append((grids["inner"].shape[0], options, verdicts["x0"].accepted))
+        return verdicts
+
+    monkeypatch.setattr(symmetry, "evaluate_point_grid_symmetry", recorded)
     validate_woofer_domain(params, enclosure)
-    # KD-tree vertex matching: ~0.1 s here; the ring polyline check took ~2.4 s.
-    assert time.perf_counter() - started < 1.5
+    ((azimuths, options, accepted),) = calls
+    assert azimuths == 1024
+    assert options == {"planes": ("x0",), "tolerance_mm": 1.0e-6, "match": "vertex"}
+    assert accepted

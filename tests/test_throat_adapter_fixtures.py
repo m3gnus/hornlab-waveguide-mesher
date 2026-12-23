@@ -7,8 +7,6 @@ import json
 import math
 from pathlib import Path, PureWindowsPath
 
-import pytest
-
 
 ROOT = Path(__file__).parent / "fixtures" / "throat_adapter" / "ath-v2025-12"
 INDEX = json.loads((ROOT / "index.json").read_text(encoding="utf-8"))
@@ -131,8 +129,22 @@ def test_fixture_index_and_portability():
     assert sum(path.stat().st_size for path in ROOT.iterdir()) < 1_500_000
 
 
-@pytest.mark.parametrize("case", CASES, ids=lambda case: case["case_id"])
-def test_fixture_case_integrity(case):
+def _check_each(check, cases):
+    """Run one check over every case and name each case that fails."""
+    failed = []
+    for case in cases:
+        try:
+            check(case)
+        except (AssertionError, KeyError, ValueError, StopIteration) as exc:
+            failed.append(f"{case['case_id']}: {type(exc).__name__} {exc}")
+    assert cases and not failed, "\n".join(failed)
+
+
+def test_fixture_case_integrity():
+    _check_each(_assert_case_integrity, CASES)
+
+
+def _assert_case_integrity(case):
     profiles = _profiles(case)
     counts = case["station_counts"]
     angles = case["meridians_deg"]
@@ -166,8 +178,10 @@ def test_fixture_case_integrity(case):
         assert parameters["role"] == "baseline" and "adapter" not in parameters
 
 
-@pytest.mark.parametrize("case", CTRL_CASES, ids=lambda case: case["case_id"])
-def test_exported_adapter_matches_declared_cubic(case):
-    _assert_adapter(
-        _profiles(case), _json(ROOT / case["parameters"]), case["meridians_deg"]
+def test_exported_adapters_match_their_declared_cubics():
+    _check_each(
+        lambda case: _assert_adapter(
+            _profiles(case), _json(ROOT / case["parameters"]), case["meridians_deg"]
+        ),
+        CTRL_CASES,
     )

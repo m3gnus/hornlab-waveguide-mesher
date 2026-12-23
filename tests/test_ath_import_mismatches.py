@@ -167,12 +167,12 @@ def test_native_rosse_morph_is_unchanged_by_the_import_rules():
     assert np.abs(native - reference('m3_rosse_morph')).max() > 1
 
 
-@pytest.mark.parametrize('name', GRID_CASES + MORPH_CASES + ['rm_fp09'])
-def test_normalised_ath_v2026_09a_fixtures(name):
-    for suffix in ['cfg', 'csv']:
-        data = (FIXTURES / f'{name}.{suffix}').read_bytes()
-        assert b'\r' not in data
-        assert data.endswith(b'\n') and not data.endswith(b'\n\n')
+def test_normalised_ath_v2026_09a_fixtures():
+    for name in GRID_CASES + MORPH_CASES + ['rm_fp09']:
+        for suffix in ['cfg', 'csv']:
+            data = (FIXTURES / f'{name}.{suffix}').read_bytes()
+            assert b'\r' not in data, (name, suffix)
+            assert data.endswith(b'\n') and not data.endswith(b'\n\n'), (name, suffix)
 
 
 @pytest.mark.parametrize('name', GRID_CASES)
@@ -381,6 +381,10 @@ V1_CASES = ['m4_enc', 'm5_osse_omit_a_s', 'm5_rosse_omit_all', 'm6_var_wall',
             'm7_rot_in', 'm7_rot_both', 'm10_ext_rot', 'm3_rosse_morph']
 
 
+# Written out: these are the versions already stored in saved designs.
+SAVED_V2_V3 = ['ath-2026-09a-v2', 'ath-2026-09a-v3']
+
+
 def saved_config(name, version=TEXT_IMPORT_V1):
     return parse_text_config('; Waveguide Generator geometry-interpretation: ' + version + '\n'
                              + (FIXTURES / f'{name}.cfg').read_text())
@@ -448,17 +452,21 @@ def test_saved_v1_nonliteral_osse_radius_matches_pinned_contract(expression, rou
 
 
 @pytest.mark.parametrize('name', GRID_CASES)
-def test_saved_v2_cfg_keeps_measured_ath_grid(name):
-    cfg = saved_config(name, TEXT_IMPORT_VERSION)
+@pytest.mark.parametrize('version', SAVED_V2_V3)
+def test_saved_v2_and_v3_cfg_keep_measured_ath_grid(name, version):
+    cfg = saved_config(name, version)
+    assert cfg[TEXT_IMPORT_VERSION_KEY] == version
     grid = build_point_grid_arrays(build_geometry_params(cfg)[0])['inner_grid']
     np.testing.assert_allclose(grid, reference(name), rtol=0, atol=2e-4)
 
 
 @pytest.mark.parametrize('name', ['m7_rot_in', 'm7_rot_both'])
-def test_only_v2_warns_that_osse_block_rotation_is_ignored(name, caplog):
-    saved_config(name)
+@pytest.mark.parametrize('version', SAVED_V2_V3)
+def test_v2_and_v3_but_not_v1_warn_that_osse_block_rotation_is_ignored(name, version, caplog):
+    assert saved_config(name)[TEXT_IMPORT_VERSION_KEY] == TEXT_IMPORT_V1
     assert 'ignoring OSSE.Rot' not in caplog.text
-    saved_config(name, TEXT_IMPORT_VERSION)
+    caplog.clear()
+    assert saved_config(name, version)[TEXT_IMPORT_VERSION_KEY] == version
     assert 'ignoring OSSE.Rot = 10' in caplog.text
 
 

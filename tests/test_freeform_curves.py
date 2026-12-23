@@ -21,6 +21,8 @@ from hornlab_mesher.freeform import (
     build_freeform_geometry,
 )
 
+ROOT = Path(__file__).resolve().parents[1]
+
 
 def reviewer():
     return {"points": [[0, 12.7], [40, 30], [120, 140]],
@@ -49,10 +51,12 @@ def test_legacy_gate_every_example():
         import tomllib
     except ModuleNotFoundError:
         import tomli as tomllib
-    for path in Path("examples").rglob("*.toml"):
-        config = tomllib.loads(path.read_text())
-        if config.get("formula") != "FREEFORM":
-            continue
+    examples = {path.name: tomllib.loads(path.read_text())
+                for path in (ROOT / "examples").rglob("*.toml")}
+    examples = {name: config for name, config in examples.items()
+                if config.get("formula") == "FREEFORM"}
+    assert "freeform-bare.toml" in examples  # Refuse a vacuous pass.
+    for config in examples.values():
         old = build_freeform_geometry(config.get("profile", config))
         new = copy.deepcopy(config.get("profile", config))
         for key in ("profileH", "profileV"):
@@ -463,7 +467,7 @@ def test_legacy_gate_persisted_freeform_fixtures(fixture_path):
             for child in value:
                 yield from configurations(child)
 
-    configs = list(configurations(json.loads(Path(fixture_path).read_text())))
+    configs = list(configurations(json.loads((ROOT / fixture_path).read_text())))
     assert configs  # Refuse a vacuous pass if a fixture's schema changes.
     for config in configs:
         original, formula, _ = build_geometry_params(config)

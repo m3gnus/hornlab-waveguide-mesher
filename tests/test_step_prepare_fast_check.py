@@ -395,15 +395,33 @@ def test_an_open_shell_is_cut_as_one_shell(shell, route):
         assert result.report["cut"]["route"] == route
 
 
+def _two_boxes_meeting_at_x0():
+    occ = gmsh.model.occ
+    left = occ.addBox(-40, -30, -20, 40, 60, 40)
+    right = occ.addBox(0, -30, -20, 40, 60, 40)
+    occ.fragment([(3, left)], [(3, right)])
+    occ.synchronize()
+
+
 def test_a_solid_with_a_face_in_the_cut_plane_is_cut_face_by_face():
-    with _session():
-        occ = gmsh.model.occ
-        left = occ.addBox(-40, -30, -20, 40, 60, 40)
-        right = occ.addBox(0, -30, -20, 40, 60, 40)
-        occ.fragment([(3, left)], [(3, right)])
-        occ.synchronize()
-        result = auto_cut_occ_geometry(_one_role(), planes=("x0",), feature_check=False)
-        assert (result.report.get("cut") or {}).get("route") in (None, "faces")
+    """The shared wall lies in x0, so the solids must not be cut there. The
+    mirror test alone would refuse the plane; an earlier verdict accepts it."""
+    results = {}
+    for fast in (False, True):
+        with _session():
+            _two_boxes_meeting_at_x0()
+            surfaces = [tag for _dim, tag in gmsh.model.getEntities(2)]
+            assert not step_prepare._solid_cut_applies(
+                gmsh.model.getEntities(3), surfaces, ("x0",), 0.01)
+            result = auto_cut_occ_geometry(
+                _one_role(), planes=("x0",), fast_check=fast, feature_check=False,
+                known_verdicts={"x0": {"accepted": True}})
+            assert result.report["cut_planes"] == ["x0"]
+            results[fast] = (result.planes, _group_geometry(result), _topology())
+            if fast:
+                assert result.report["cut"]["route"] == "faces"
+    assert results[True] == results[False]
+    assert results[True][0] == ("x0",)
 
 
 def test_a_solid_cut_that_cannot_be_proven_falls_back_to_the_face_cut(monkeypatch):
@@ -424,27 +442,47 @@ def test_a_solid_cut_that_cannot_be_proven_falls_back_to_the_face_cut(monkeypatc
         assert _topology() == expected_topology
 
 
-def test_a_cap_is_never_kept_and_a_stray_face_is_never_kept(monkeypatch):
+def _lies_in_x0(face):
+    """By normal and centroid: OCC pads bounding boxes."""
+    if gmsh.model.getType(2, face) != "Plane":
+        return False
+    lo, hi = gmsh.model.getParametrizationBounds(2, face)
+    normal = gmsh.model.getNormal(face, [0.5 * (a + b) for a, b in zip(lo, hi)])
+    return (abs(abs(normal[0]) - 1) < 1e-9
+            and abs(gmsh.model.occ.getCenterOfMass(2, face)[0]) < 1e-9)
+
+
+@pytest.mark.parametrize("stray", [False, True])
+def test_a_cap_is_never_kept_and_a_stray_face_is_never_kept(monkeypatch, stray):
     """Faces no parent claims: the cap (in the plane) is removed; any other
     face makes the solid cut fall back."""
 
-    real = step_prepare._ClaimJudge.__call__
-    calls = []
+    with _session():
+        _build("box")
+        expected = auto_cut_occ_geometry(_one_role(), planes=("x0",), fast_check=False)
+        expected_geometry, expected_topology = _group_geometry(expected), _topology()
+    real = gmsh.model.occ.intersect
+    strays = []
 
-    def judge(self, parent, child):
-        calls.append(child)
-        return real(self, parent, child)
+    def intersect(*args, **kwargs):
+        result = real(*args, **kwargs)
+        if stray and not strays:
+            # Inside the kept half, on no face of the box.
+            strays.append(gmsh.model.occ.addRectangle(5, 5, 3, 4, 4))
+        return result
 
-    monkeypatch.setattr(step_prepare._ClaimJudge, "__call__", judge)
+    monkeypatch.setattr(gmsh.model.occ, "intersect", intersect)
     with _session():
         _build("box")
         result = auto_cut_occ_geometry(_one_role(), planes=("x0",), feature_check=False)
-        assert result.report["cut"]["route"] == "solids"
+        assert len(strays) == stray
+        assert result.report["cut"]["route"] == ("solids, then faces" if stray else "solids")
         kept = [tag for group in result.groups for tag in group.selector.surface_tags]
-        assert all(abs(gmsh.model.getBoundingBox(2, tag)[0]) > 1e-9
-                   or abs(gmsh.model.getBoundingBox(2, tag)[3]) > 1e-9 for tag in kept)
+        assert not any(_lies_in_x0(tag) for tag in kept)
         assert len(kept) == 5          # the x0 cap is gone
         assert gmsh.model.getEntities(3) == []
+        assert _group_geometry(result) == expected_geometry
+        assert _topology() == expected_topology
 
 
 @pytest.mark.parametrize(("name", "call"), [("copy", "solids"), ("intersect", 1), ("synchronize", 4)])

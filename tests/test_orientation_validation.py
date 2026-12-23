@@ -452,6 +452,9 @@ def test_the_collar_verdict_contradicts_the_volume_and_wins():
 
     assert np.array_equal(repaired, acoustic), "the volume's verdict must not win"
     assert stats["bore_alignment_kept"] == 1
+    # Left alone, not turned over twice.
+    assert stats["bore_alignment_flipped"] == 0
+    assert stats["symmetry_volume_fallback_kept"] == 0
     assert stats["flipped_global"] == 0
 
 
@@ -488,32 +491,6 @@ def test_a_healthy_reduced_shell_clears_the_noise_floor_by_orders_of_magnitude()
     points, triangles = _half_box_cut_on_x()
     floor = _signed_volume_noise_floor(points, triangles)
     assert abs(_signed_volume(points, triangles)) > 1.0e6 * floor
-
-
-def test_an_already_acoustic_single_plane_cut_is_left_alone():
-    """The keep case, which is the winding the solver wants.
-
-    This replaces a test that asserted an already-OUTWARD component was left
-    alone. That was the old contract and it is now inverted deliberately: with
-    a tagged cap the component is an acoustic one, so outward is the winding
-    that gets corrected and bore-facing is the one left untouched.
-    """
-    points, outward = _half_box_cut_on_x()
-    acoustic = outward[:, [0, 2, 1]]
-
-    repaired, stats = _repair_triangle_winding(
-        points,
-        acoustic,
-        tags=_half_box_tags_with_source_cap(acoustic),
-        source_tags={_SOURCE_TAG},
-        symmetry_planes=("x0",),
-        tolerance=1e-6,
-    )
-
-    assert stats["bore_alignment_kept"] == 1
-    assert stats["bore_alignment_flipped"] == 0
-    assert stats["symmetry_volume_fallback_kept"] == 0
-    assert np.array_equal(repaired, acoustic)
 
 
 def test_reduced_component_without_a_source_cap_is_left_unjudged():

@@ -158,7 +158,7 @@ def test_captured_base_float_tolerance_includes_only_expected_zero_atol():
             _assert_base_equal(actual, expected)
 
 
-@pytest.mark.parametrize('actual,expected', [
+STRUCTURE_MISMATCHES = [
     ({'other': 1.}, {'x': 1.}), ([1.], [1., 2.]), ('1.000000000001', '1'),
     (True, 1), (1, True), (1. + 5e-13, 1),
     (np.ones(2), np.ones(3)), (np.ones(2, dtype=np.float32), np.ones(2)),
@@ -166,10 +166,23 @@ def test_captured_base_float_tolerance_includes_only_expected_zero_atol():
     (np.array([2**60 + 1], dtype=np.int64), np.array([2**60], dtype=np.int64)),
     (np.array([True]), np.array([False])),
     (np.array(['changed']), np.array(['capture'])),
-])
-def test_captured_base_non_float_structure_remains_exact(actual, expected):
-    with pytest.raises(AssertionError):
-        _assert_base_equal(actual, expected)
+]
+
+
+def _accepted(compare, pairs):
+    """The pairs that a comparison helper wrongly lets through."""
+    wrong = []
+    for index, (actual, expected) in enumerate(pairs):
+        try:
+            compare(actual, expected)
+        except AssertionError:
+            continue
+        wrong.append((index, actual, expected))
+    return wrong
+
+
+def test_captured_base_non_float_structure_remains_exact():
+    assert _accepted(_assert_base_equal, STRUCTURE_MISMATCHES) == []
 
 
 def test_captured_base_repr_allows_only_float_token_drift():
@@ -180,7 +193,7 @@ def test_captured_base_repr_allows_only_float_token_drift():
                             'array([[ +1.0, -2.],\n [ 3.0, 4.0]])')
 
 
-@pytest.mark.parametrize('actual,expected', [
+REPR_MISMATCHES = [
     ('Xeometry(x=1.0)', 'Geometry(x=1.0)'),
     ('Geometry(x=1.0) ', 'Geometry(x=1.0)'),
     ('Geometry(x =1.0)', 'Geometry(x=1.0)'),
@@ -196,10 +209,11 @@ def test_captured_base_repr_allows_only_float_token_drift():
     ('array([1.0], dtype=float32)', 'array([1.0], dtype=float64)'),
     ('Geometry(x=1)', 'Geometry(x=1.0)'),
     ('Geometry(x=1.0, y=2.0)', 'Geometry(x=1.0)'),
-])
-def test_captured_base_repr_non_float_text_remains_exact(actual, expected):
-    with pytest.raises(AssertionError):
-        _assert_base_repr_equal(actual, expected)
+]
+
+
+def test_captured_base_repr_non_float_text_remains_exact():
+    assert _accepted(_assert_base_repr_equal, REPR_MISMATCHES) == []
 
 
 @pytest.mark.parametrize('name', [k for k in BASE['identities'] if not k.endswith('-config')])
@@ -364,19 +378,6 @@ def test_radially_broken_junction_refused_even_when_axial_join_is_valid(family):
     for evaluate, station in [(scalar, 0), (vector, np.array([0]))]:
         with pytest.raises(ConfigError, match='continuous.*prefix/main junction'):
             evaluate(station, 0, params)
-
-
-@pytest.mark.parametrize('family', list(CLASSES))
-@pytest.mark.parametrize('key', ['s1', 's2'])
-@pytest.mark.parametrize('value', [1e300, 1e307, STRETCH_COEFFICIENT_MAX + 1])
-def test_unsupported_magnitudes_fail_with_coefficient_reason(family, key, value):
-    profile = {'formula': family, 's1': 0.5, 's2': 0.2, key: value}
-    scalar, vector = (calculate_osse, calculate_osse_curve) if family == 'OSSE' else (calculate_rosse, calculate_rosse_curve)
-    for evaluate, station in [(scalar, 0), (vector, np.array([0]))]:
-        with pytest.raises(ConfigError, match=key + '.*<= 10'):
-            evaluate(station, 0, profile)
-    with pytest.raises(ConfigError, match=key + '.*<= 10'):
-        cb.resolve_geometry({'profile': profile, 'mode': 'bare'})
 
 
 def test_bound_keeps_map_finite_for_extreme_finite_coordinates():

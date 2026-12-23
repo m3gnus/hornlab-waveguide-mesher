@@ -185,6 +185,10 @@ def test_a_voided_solid_reports_its_void_faces_too():
     assert count_step_bodies(text) == 1
     assert inventory[0].kind == "solid"
     assert sorted(inventory[0].face_ids) == [10, 11]
+    # One solid body, yet the one kind OCC must not rebuild: the two sets
+    # answer different questions and both have to name it.
+    assert inventory[0].entity in step_text.SOLID_BODY_ENTITIES
+    assert inventory[0].entity in step_text.VOIDED_SOLID_BODY_ENTITIES
 
 
 # Numbered clear of _TWO_BODY_STEP so the two can be concatenated into one
@@ -228,22 +232,6 @@ def test_a_file_with_no_solid_body_has_nothing_to_rebuild():
 
     assert occ_make_solids_is_safe(surface_only) is False
     assert occ_make_solids_is_safe("") is False
-
-
-def test_being_a_solid_body_and_being_safe_to_rebuild_are_different_questions():
-    """The one entity where the two answers differ is the whole point.
-
-    A hollow body is ONE solid body -- so it counts as one, and
-    ``SOLID_BODY_ENTITIES`` must keep matching it -- and it is exactly the
-    body OCC must not re-solidify. Answering the second question with the
-    first turns a loud failure into silent geometry corruption.
-    """
-    inventory = step_body_inventory(_VOIDED_SOLID_STEP)
-
-    assert [body.kind for body in inventory] == ["solid"]
-    assert inventory[0].entity in step_text.SOLID_BODY_ENTITIES
-    assert inventory[0].entity in step_text.VOIDED_SOLID_BODY_ENTITIES
-    assert occ_make_solids_is_safe(_VOIDED_SOLID_STEP) is False
 
 
 def test_a_complex_record_still_declares_its_keywords():

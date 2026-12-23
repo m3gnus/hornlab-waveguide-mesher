@@ -240,7 +240,7 @@ _MORPH_CASES = {
     "square_rate": {"morphTarget": 1.0, "morphWidth": 300.0, "morphRate": 2.0},
     "root_rate": {"morphTarget": 1.0, "morphWidth": 300.0, "morphRate": 0.5},
     "late_start": {"morphTarget": 1.0, "morphWidth": 300.0, "morphFixed": 0.6},
-    "superellipse": {"morphTarget": 2.0, "morphWidth": 300.0, "morphHeight": 200.0},
+    "circle": {"morphTarget": 2.0, "morphWidth": 300.0, "morphHeight": 200.0},
     "inactive": {"morphTarget": 0.0, "morphWidth": 300.0},
     "azimuthal_rate": {
         "morphTarget": 1.0,
@@ -250,8 +250,12 @@ _MORPH_CASES = {
 }
 
 
-@pytest.mark.parametrize("case", sorted(_MORPH_CASES))
-@pytest.mark.parametrize("phi", _AZIMUTHS)
+# Only an expression makes the factor depend on azimuth; numeric cases need one.
+@pytest.mark.parametrize(
+    "case,phi",
+    [(case, 0.37) for case in sorted(_MORPH_CASES) if case != "azimuthal_rate"]
+    + [("azimuthal_rate", phi) for phi in _AZIMUTHS],
+)
 @pytest.mark.parametrize("morph_start", [None, 0.0, 0.35])
 def test_morph_factors_match_the_scalar_oracle(
     case: str, phi: float, morph_start: float | None

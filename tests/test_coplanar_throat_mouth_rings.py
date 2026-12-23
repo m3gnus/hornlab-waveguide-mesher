@@ -68,8 +68,8 @@ def test_coplanar_freestanding_horn_meshes(quadrants: str, tmp_path) -> None:
     assert (tmp_path / "horn.msh").stat().st_size > 0
 
 
-@pytest.mark.parametrize("quadrants", ["1234", "14", "1"])
-@pytest.mark.parametrize("mode", ["freestanding", "bare"])
+# Every cut exports the same full model: one reduced design per body type.
+@pytest.mark.parametrize("mode,quadrants", [("freestanding", "14"), ("bare", "1")])
 def test_coplanar_horn_exports_step(quadrants: str, mode: str, tmp_path) -> None:
     path, info = write_step_from_config(_config(quadrants, mode), str(tmp_path / "horn.step"))
     assert info.body == ("solid" if mode == "freestanding" else "surface")

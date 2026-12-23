@@ -33,15 +33,15 @@ def test_inner_grid_matches_ath(name, quadrants):
     np.testing.assert_allclose(actual, expected, rtol=0, atol=2e-4)
 
 
-@pytest.mark.parametrize("name", CORE_CASES + ["sf1", "sf2", "sf3"])
-def test_fixture_normalisation(name):
-    for extension in ("cfg", "csv"):
-        data = (FIXTURES / f"{name}.{extension}").read_bytes()
-        assert b"\r" not in data
-        assert data.endswith(b"\n") and not data.endswith(b"\n\n")
-    if name.startswith("f0_"):
-        assert (FIXTURES / f"{name}.cfg").read_text(encoding="utf-8").startswith(
-            "; Derived from ATH CORE (C) 2026 Marcel Batík, CC-BY-4.0, at-horns.eu/core.html\n")
+def test_fixture_normalisation():
+    for name in CORE_CASES + ["sf1", "sf2", "sf3"]:
+        for extension in ("cfg", "csv"):
+            data = (FIXTURES / f"{name}.{extension}").read_bytes()
+            assert b"\r" not in data, (name, extension)
+            assert data.endswith(b"\n") and not data.endswith(b"\n\n"), (name, extension)
+        if name.startswith("f0_"):
+            assert (FIXTURES / f"{name}.cfg").read_text(encoding="utf-8").startswith(
+                "; Derived from ATH CORE (C) 2026 Marcel Batík, CC-BY-4.0, at-horns.eu/core.html\n"), name
 
 
 def test_morph_starts_at_first_positive_pre_stretch_station():

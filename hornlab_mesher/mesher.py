@@ -268,6 +268,10 @@ def build_mesh_with_info(
     would reject a large part of the existing library on the day it landed.
     """
 
+    if quality_gate not in ("report", "strict"):
+        raise MesherError(
+            f"quality_gate must be 'report' or 'strict', got {quality_gate!r}"
+        )
     controls=getattr(geometry,"controls_meridian",None)
     if controls is not None:
         from .adapter_controls import validate_density as validate_controls_density,validate_geometry
@@ -559,11 +563,6 @@ def build_mesh_with_info(
                 )
                 if not verdict.passed:
                     raise MesherError("; ".join(verdict.failures))
-            elif quality_gate != "report":
-                raise MesherError(
-                    f"quality_gate must be 'report' or 'strict', "
-                    f"got {quality_gate!r}"
-                )
             _validate_physical_tags(set(info.physical_groups))
             staged_path.replace(out_path)
             staged_path = None

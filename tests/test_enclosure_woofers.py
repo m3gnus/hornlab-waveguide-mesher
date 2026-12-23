@@ -127,6 +127,20 @@ def test_formula_assembly(tmp_path, case, shape, recess):
                                        symmetry_snap_axes=(), symmetry_snap_tol_mm=1e-6, is_open_shell=False)
 
 
+def test_an_empty_woofer_list_builds_the_same_cabinet_as_no_list(tmp_path):
+    # Needs no earlier tree, so it also runs when the identity gate below skips.
+    row = next(row for row in BASELINE['cases'].values() if row['config']['formula'] == 'OSSE')
+    config = copy.deepcopy(row['config'])
+    assert 'woofers' not in config['enclosure']
+    absent = build_from_config(config, tmp_path/'absent.msh')
+    config['enclosure']['woofers'] = []
+    empty = build_from_config(config, tmp_path/'empty.msh')
+    assert empty.mesh_path.read_bytes() == absent.mesh_path.read_bytes()
+    for result in (absent, empty):
+        assert result.physical_groups == {int(k): v for k, v in row['physical_groups'].items()}
+        assert result.metadata.get('tag_namespace') == row['tag_namespace']
+
+
 @pytest.fixture(scope='module')
 def horn_only_base(tmp_path_factory):
     from test_freeform_wall_identity import ROOT, archive_tree
@@ -292,6 +306,95 @@ def test_deep_collar_intersection_refused(tmp_path):
     assert error.value.user_refusal.next_step
 
 
+@pytest.mark.parametrize('side,rise,clear', [
+    # A woofer of radius 50 at (100, 40), from z = -20 up to z = 5.
+    (1.01, None, True), (.99, None, False), (-10., None, False),
+    (None, 1.01, True), (None, .99, False),
+    (.8, .8, True), (.6, .6, False),
+])
+@pytest.mark.parametrize('turn', [(1, 0), (-1, 0), (0, 1), (0, -1), (.6, .8)])
+@pytest.mark.parametrize('above', [False, True])
+def test_a_wall_box_counts_as_clear_only_beyond_the_margin(side, rise, clear, turn, above):
+    """``side`` and ``rise`` are the gaps beside and above or below the woofer."""
+    from types import SimpleNamespace
+    from hornlab_mesher.enclosure_woofers import _clear_of_box
+
+    woofer = SimpleNamespace(x_mm=100., y_mm=40., radius_mm=50.)
+    # A thin box whose nearest corner or edge lies in the direction ``turn``.
+    corner = np.array([100., 40.])+np.array(turn)*(50.+side if side is not None else 0.)
+    far = corner+np.sign(turn)*30
+    low, high = np.minimum(corner, far), np.maximum(corner, far)
+    z = (5.+rise if above else -20.-rise) if rise is not None else -10.
+    bottom, top = (z, z+30) if above else (z-30, z)
+    box = np.array([[*low, bottom], [*high, top]])
+    assert _clear_of_box(woofer, -20., 5., box) is clear
+    assert _clear_of_box(woofer, -20., 5., None) is False
+
+
+def test_only_bspline_walls_are_judged_by_their_box():
+    from types import SimpleNamespace
+    from hornlab_mesher.enclosure_woofers import _trusted_wall_boxes
+
+    kinds = {1: 'BSpline surface', 2: 'Surface of Revolution', 3: 'Torus', 4: 'Plane', 5: 'Unknown'}
+    gmsh = SimpleNamespace(model=SimpleNamespace(
+        getType=lambda dim, tag: kinds[tag],
+        occ=SimpleNamespace(getBoundingBox=lambda dim, tag: (0, 1, 2, 3, 4, 5))))
+    boxes = _trusted_wall_boxes(gmsh, list(kinds))
+    assert set(boxes) == {1}
+    np.testing.assert_array_equal(boxes[1], [[0, 1, 2], [3, 4, 5]])
+
+
+@pytest.mark.parametrize('revolved', ['wall', 'diaphragm'])
+def test_contact_at_the_crest_of_a_revolved_arc_is_refused(revolved):
+    """OCC's box for a revolved arc can stop short of the arc's lowest point.
+
+    A plane that cuts just that crest touches the face while lying outside its
+    box, so a box may not stand in for the exact distance.
+    """
+    import gmsh
+    from types import SimpleNamespace
+    from hornlab_mesher.enclosure_woofers import SketchedShape, cut_woofers
+    from hornlab_mesher.source_contour import (
+        ContourDrive, ContourPoint, ContourSegment, SourceContour,
+    )
+    from hornlab_mesher.source_contour_occ import revolve_contour
+
+    rim, inner, center, arc = 100., 6., 52., 58.
+    height = math.sqrt(arc**2-(rim-center)**2)
+    join = height-math.sqrt(arc**2-(inner-center)**2)
+    crest = height-arc
+    contour = SourceContour('crest', 'rim', (
+        ContourPoint('pole', 0, join), ContourPoint('join', inner, join), ContourPoint('rim', rim, 0),
+    ), (ContourSegment('cap', 'pole', 'join'),
+        ContourSegment('cone', 'join', 'rim', kind='arc', center_mm=(center, height), direction='ccw')))
+
+    gmsh.initialize(interruptible=False)
+    try:
+        gmsh.option.setNumber('General.Verbosity', 1)
+        occ = gmsh.model.occ
+        front = occ.addDisk(0, 0, 0, 300, 300)
+        if revolved == 'diaphragm':
+            wall = occ.addDisk(0, 0, crest+.01, 200, 200)
+            radius, shape = rim, SketchedShape(contour, ContourDrive('lf', (('cap', 1), ('cone', 1))))
+        else:
+            # The same arc turned over: its crest reaches a piston from behind.
+            turned = SourceContour('crest', 'rim', tuple(
+                replace(p, z_mm=-p.z_mm) for p in contour.points), (contour.segments[0], replace(
+                    contour.segments[1], center_mm=(center, -height), direction='cw')))
+            wall = revolve_contour(occ, turned, (0, 0, -5+crest+.01))[1]['cone']
+            radius, shape = rim+20, PistonShape(5)
+        built = SimpleNamespace(
+            surface_groups={1: [wall], 2: [], 3: [front]}, mesh_surface_groups={'enclosure': [front]},
+            enclosure_bounds={'z_front': 0., 'z_back': -400.}, metadata={})
+        geometry = SimpleNamespace(
+            closed=True, symmetry_planes=(), vertical_offset_mm=0., enclosure=SimpleNamespace(
+            ath_lf_envelope=False, woofers=(EnclosureWoofer('lf-a', 0, 0, radius, shape),)))
+        with pytest.raises(UserRefusal, match='intersects horn wall'):
+            cut_woofers(built, geometry)
+    finally:
+        gmsh.finalize()
+
+
 def test_immutable_typed_contract_and_unique_ids():
     geometry = resolve_geometry(assembly_config()).geometry
     w = geometry.enclosure.woofers[0]
@@ -389,7 +492,7 @@ def assert_corpus_apertures(result, case, radiator_prefix="lf-"):
                 distance = line_distance(join,(ref['radius'],0))
             else:
                 distance = arc_distance((0,ref['apex_z']-ref['rim_z']),join,(0,ref['sphere_center_z']-ref['rim_z']),direction='cw')
-            certified_facet_distance(xyz,distance,tolerance=.1,n=128)
+            certified_facet_distance(xyz,distance,tolerance=.1,finest=128)
 
 
 def test_asymmetric_enclosure_half_refused(tmp_path):

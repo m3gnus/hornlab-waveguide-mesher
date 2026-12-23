@@ -29,6 +29,7 @@ from hornlab_mesher.profile_morph import (
 )
 from hornlab_mesher.profile_sampling import ACOUSTIC_CORNER_ARC_SUBDIVISION_KEY
 from hornlab_mesher.profiles import build_point_grid
+from test_freeform_builds import _assert_closed_valid_mesh
 
 # The ATH corner chord that no angular refinement could ever shrink.
 ATH_CORNER_CHORD_FACTOR = 2.0 * math.sin(math.pi / 12.0)
@@ -316,10 +317,54 @@ def test_corner_mask_excludes_the_wall_interval_at_the_tangency_point():
     assert not bool(mask.all())
 
 
+def _authored_mouth_radius(p: np.ndarray) -> np.ndarray:
+    """``_config``'s OSSE at z = L, written out from its published formula."""
+
+    r0, length, k, q, n, s = 12.7, 310.0, 2.0, 0.993, 5.0, 0.8
+    a = np.radians(45.0 - 16.0 * np.cos(p) ** 2 - 40.0 * np.sin(p) ** 16)
+    a0 = math.radians(15.5)
+    throat = np.sqrt(
+        (k * r0) ** 2 + 2.0 * k * r0 * length * math.tan(a0) + (length * np.tan(a)) ** 2
+    )
+    return throat + r0 * (1.0 - k) + s * length / q * (1.0 - (1.0 - q**n) ** (1.0 / n))
+
+
 def test_end_to_end_mesh_builds_for_a_previously_rejected_morph(tmp_path):
-    config = _config(mouthResolution=5.0, morph=_rounded_rect_morph(20.0))
+    import meshio
+
+    corner = 20.0
+    config = _config(
+        mouthResolution=5.0, morph=_rounded_rect_morph(corner), scale_to_metres=False
+    )
     result = build_from_config(config, tmp_path / "morph-corner.msh", allow_large_mesh=True)
-    assert result.mesh_path.exists()
+    _assert_closed_valid_mesh(result, require_positive_volume=True)
+
+    # With no width or height set, the rectangle is the authored mouth outline
+    # with each half dimension rounded up to a whole millimetre.
+    p = np.linspace(0.0, math.tau, 14401)
+    radius = _authored_mouth_radius(p)
+    half = np.ceil([np.max(np.abs(radius * np.cos(p))), np.max(np.abs(radius * np.sin(p)))])
+
+    points = np.asarray(meshio.read(result.mesh_path).points)
+    mouth = points[np.abs(points[:, 2] - 310.0) < 1.0e-6][:, :2]
+    beyond = np.abs(mouth) - (half - corner)
+    distance = (
+        np.linalg.norm(np.maximum(beyond, 0.0), axis=1)
+        + np.minimum(np.max(beyond, axis=1), 0.0)
+        - corner
+    )
+    # Nothing of the front face lies inside the opening; its rim is the outline.
+    assert float(distance.min()) >= -0.15
+    rim = np.abs(distance) <= 0.15
+    np.testing.assert_allclose(np.max(np.abs(mouth[rim]), axis=0), half, atol=0.15)
+    for sx in (-1.0, 1.0):
+        for sy in (-1.0, 1.0):
+            arc = rim & np.all(mouth * (sx, sy) > half - corner, axis=1)
+            offset = mouth[arc] * (sx, sy) - (half - corner)
+            angles = np.sort(np.degrees(np.arctan2(offset[:, 1], offset[:, 0])))
+            # Rim nodes follow the 20 mm arc all the way round the corner.
+            steps = np.diff(np.concatenate(([0.0], angles, [90.0])))
+            assert len(angles) >= 4 and float(steps.max()) < 30.0
 
 
 # --- a genuinely unfittable geometry still fails, and says why ---------------

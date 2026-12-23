@@ -104,35 +104,24 @@ def test_ramp_beats_a_flat_bound_on_a_flaring_shell() -> None:
     A shell that flares from 23 mm to 595 mm may carry far coarser facets at its
     mouth than at its throat, and pinning the lot at the throat's bound is what
     makes a safe mesh unaffordable.
+
+    An R-OSSE mouth roundover reaches its maximum z and then curls back, so the
+    largest-z ring is not the largest-radius ring. The fit takes the cheapest
+    admissible line and not simply the last edge of the lower hull, which can be
+    near-vertical there and would hold the whole shell at the throat's bound.
     """
 
     radius, axial = _flaring_shell()
     base, slope, intercept = _wall_clearance_axial_ramp(
         radius, axial, wall_mm=5.0, rear_res_fallback=40.0
     )
+    assert base == float(np.min(_wall_clearance_chord_mm(radius, 5.0)))
     assert slope > 0.0
     at_mouth = intercept + slope * 283.0
     assert at_mouth > 3.0 * base
 
 
-def test_a_mouth_that_turns_back_does_not_pin_the_shell() -> None:
-    """The cheapest admissible line, not simply the last hull edge.
-
-    An R-OSSE mouth roundover reaches its maximum z and then curls back, so the
-    largest-z ring is not the largest-radius ring. The lower hull of (z, bound)
-    then ends on a near-vertical edge, and extending that one holds the entire
-    shell at the throat's bound -- costing more than twice the triangles while
-    looking, from the formula alone, like a generous ramp.
-    """
-
-    radius, axial = _flaring_shell()
-    values = _ramp_values(radius, axial, 5.0)
-    base = float(np.min(_wall_clearance_chord_mm(radius, 5.0)))
-    # Rings out at the flare must be allowed to grow well past the floor.
-    assert float(np.max(values)) > 3.0 * base
-
-
-def test_formula_is_parseable_by_gmsh_and_matches_the_fit() -> None:
+def test_formula_is_parseable_by_gmsh() -> None:
     gmsh = pytest.importorskip("gmsh")
     radius, axial = _flaring_shell()
     base, slope, intercept = _wall_clearance_axial_ramp(
@@ -162,15 +151,25 @@ def test_formula_is_parseable_by_gmsh_and_matches_the_fit() -> None:
         gmsh.finalize()
 
 
-def test_no_wall_means_no_cap() -> None:
-    """Every other builder must keep the sizing it has always had."""
+def test_formula_evaluates_to_the_capped_ramp() -> None:
+    """The text gmsh is given has the fit's value at every height.
 
-    assert (
-        _wall_clearance_size_formula(
-            "z", cap_size_mm=40.0, base_mm=40.0, slope_per_mm=0.0, intercept_mm=40.0
+    With no wall the ramp is flat at the requested size, so every other builder
+    keeps the sizing it has always had.
+    """
+
+    radius, axial = _flaring_shell()
+    fit = _wall_clearance_axial_ramp(radius, axial, wall_mm=5.0, rear_res_fallback=40.0)
+    assert fit[0] != fit[2]
+    for base, slope, intercept in ((40.0, 0.0, 40.0), fit):
+        formula = _wall_clearance_size_formula(
+            "z", cap_size_mm=40.0, base_mm=base, slope_per_mm=slope, intercept_mm=intercept
         )
-        == "min(40, max(40 + (0)*z, 40))"
-    )
+        for z in (-0.5, 50.0, 283.0, 374.0, 1000.0):
+            value = eval(formula, {"__builtins__": {}, "min": min, "max": max, "z": z})
+            assert value == pytest.approx(
+                min(40.0, max(base, intercept + slope * z)), rel=1.0e-9
+            )
 
 
 def test_cap_is_inactive_on_a_shell_that_never_needed_it() -> None:
@@ -204,7 +203,18 @@ def _thin_walled_freestanding_config(wall_mm: float) -> dict:
     }
 
 
-def test_thin_wall_shell_facets_stay_inside_the_wall(tmp_path) -> None:
+@pytest.fixture(scope="module")
+def thin_wall_build(tmp_path_factory):
+    pytest.importorskip("gmsh")
+    from hornlab_mesher.config_builder import build_from_config
+
+    return build_from_config(
+        _thin_walled_freestanding_config(3.0),
+        tmp_path_factory.mktemp("thin-wall") / "thin.msh",
+    )
+
+
+def test_thin_wall_shell_facets_stay_inside_the_wall(thin_wall_build) -> None:
     """The build-level regression: a thin wall must not license coarse facets.
 
     Measured on the mesh rather than on the formula, because Gmsh treats a size
@@ -212,13 +222,8 @@ def test_thin_wall_shell_facets_stay_inside_the_wall(tmp_path) -> None:
     bound carries an overshoot allowance.
     """
 
-    pytest.importorskip("gmsh")
     meshio = pytest.importorskip("meshio")
-    from hornlab_mesher.config_builder import build_from_config
-
-    result = build_from_config(
-        _thin_walled_freestanding_config(3.0), tmp_path / "thin.msh"
-    )
+    result = thin_wall_build
     clearance = (result.metadata or {}).get("outerWallClearance")
     assert clearance is not None
     assert clearance["capActive"] is True
@@ -246,13 +251,9 @@ def test_thin_wall_shell_facets_stay_inside_the_wall(tmp_path) -> None:
     assert float(np.max(edges[throat])) < clearance["requestedRearResolutionMm"]
 
 
-def test_thick_wall_leaves_the_requested_resolution_alone(tmp_path) -> None:
-    pytest.importorskip("gmsh")
+def test_a_thicker_wall_costs_fewer_triangles(thin_wall_build, tmp_path) -> None:
     from hornlab_mesher.config_builder import build_from_config
 
-    thin = build_from_config(
-        _thin_walled_freestanding_config(3.0), tmp_path / "thin.msh"
-    )
     # Well inside the throat's curvature radius: a wall thicker than that
     # folds the offset shell, which is a different defect and would make this
     # comparison rest on degenerate geometry.
@@ -260,7 +261,7 @@ def test_thick_wall_leaves_the_requested_resolution_alone(tmp_path) -> None:
         _thin_walled_freestanding_config(10.0), tmp_path / "thick.msh"
     )
     # A thicker wall can afford coarser facets, so it must not cost more.
-    assert thick.n_triangles < thin.n_triangles
+    assert thick.n_triangles < thin_wall_build.n_triangles
 
 
 # --- regressions from the pre-push diff review -------------------------------

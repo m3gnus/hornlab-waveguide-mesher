@@ -10,39 +10,39 @@ from hornlab_mesher.native_boundary import validate_native_boundary
 MARKERS=("OSSE-AXIAL","OSSE-ADAPTER","OSSE-ROUNDOVER")
 
 
-@pytest.mark.parametrize("marker",MARKERS)
+# The control tables below use one marker: once a marker is recognised, the
+# checks never look at it again. The marker-dependent tests keep all three.
+
+
 @pytest.mark.parametrize("key",["allow_large_mesh","allowLargeMesh","scale_to_metres","scaleToMetres"])
 @pytest.mark.parametrize("value",[0,1,"false",None])
-def test_native_boolean_controls_require_actual_booleans(marker,key,value):
+def test_native_boolean_controls_require_actual_booleans(key,value):
     with pytest.raises(ConfigError,match="boolean"):
-        validate_native_boundary({"formula":marker,"mesh":{key:value}})
+        validate_native_boundary({"formula":"OSSE-ROUNDOVER","mesh":{key:value}})
 
 
-@pytest.mark.parametrize("marker",MARKERS)
 @pytest.mark.parametrize("value",[1,"1234garbage",True,1234.0,"1234 "])
-def test_native_coverage_requires_exact_full_circle(marker,value):
+def test_native_coverage_requires_exact_full_circle(value):
     with pytest.raises(ConfigError,match="quadrants"):
-        validate_native_boundary({"formula":marker,"quadrants":value,"mesh":{"quadrants":"1234"}})
+        validate_native_boundary({"formula":"OSSE-ROUNDOVER","quadrants":value,"mesh":{"quadrants":"1234"}})
 
 
-@pytest.mark.parametrize("marker",MARKERS)
 @pytest.mark.parametrize("mesh",[
     {"allow_large_mesh":True,"allowLargeMesh":False},
     {"scale_to_metres":True,"scaleToMetres":False},
     {"vertical_offset_mm":7,"verticalOffset":8},
     {"angular_segments":64,"angularSegments":32},
 ])
-def test_native_duplicate_aliases_must_agree(marker,mesh):
+def test_native_duplicate_aliases_must_agree(mesh):
     with pytest.raises(ConfigError,match="agree"):
-        validate_native_boundary({"formula":marker,"mesh":mesh})
+        validate_native_boundary({"formula":"OSSE-ROUNDOVER","mesh":mesh})
 
 
-@pytest.mark.parametrize("marker",MARKERS)
 @pytest.mark.parametrize("key,value",[("angularSegments",0),("length_segments",1.5),("maxTriangles",True),
     ("verticalOffset",float("nan")),("vertical_offset_mm","7")])
-def test_native_numeric_coercions_refuse(marker,key,value):
+def test_native_numeric_coercions_refuse(key,value):
     with pytest.raises(ConfigError):
-        validate_native_boundary({"formula":marker,"mesh":{key:value}})
+        validate_native_boundary({"formula":"OSSE-ROUNDOVER","mesh":{key:value}})
 
 
 @pytest.mark.parametrize("marker",MARKERS)

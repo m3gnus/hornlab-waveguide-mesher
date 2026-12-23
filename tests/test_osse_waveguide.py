@@ -78,6 +78,8 @@ def test_eval_param_preserves_ath_formula_semantics():
     assert eval_param(coverage_expr, p) == expected_coverage
     assert eval_param(r_expr, p) == expected_r
     assert eval_param("1.0 if p > 0 and max(p, 1.0) >= 1.0 else 0.0", p) == 1.0
+    # At p = 0, where the mean over the turn (12) is a different number.
+    assert eval_param("10 + 4*sin(p)^2", 0.0, 15.5) == 10.0
 
 
 def test_osse_ath_total_length_keeps_slot_inside_length():
@@ -180,11 +182,3 @@ def test_throat_extension_over_taper_raises():
 )
 def test_azimuthal_mean_averages_over_one_full_turn(value, expected) -> None:
     assert azimuthal_mean(value, 15.5) == pytest.approx(expected, abs=1.0e-9)
-
-
-def test_azimuthal_mean_is_not_the_value_at_p_zero() -> None:
-    """The distinction the automatic source-cap radius depends on."""
-
-    expression = "10 + 4*sin(p)^2"
-    assert eval_param(expression, 0.0, 15.5) == pytest.approx(10.0)
-    assert azimuthal_mean(expression, 15.5) == pytest.approx(12.0)

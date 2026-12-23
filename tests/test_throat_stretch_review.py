@@ -75,7 +75,7 @@ def _same_preview(a, b, where='preview'):
 
 @pytest.mark.parametrize('family', ['OSSE', 'R-OSSE'])
 @pytest.mark.parametrize('path', ['coarse', 'fine'])
-@pytest.mark.parametrize('zero', [0, 0.0, -0.0, float('1e-400')])
+@pytest.mark.parametrize('zero', [0, 0.0, -0.0])
 @pytest.mark.parametrize('key', ['s1', 's2'])
 def test_explicit_zero_previews_a_half14_offset_model_like_absent_stretch(family, path, zero, key, tmp_path, empty_dimension_cache):
     # This case used to fail in the preview with "source_cap: inconsistent
@@ -106,6 +106,9 @@ def test_inactive_raw_ath_output_equals_absent_stretch(family, path, tmp_path, e
     config = parse_text_config(cases[name]['config'])
     config['profile'].pop('s1', None)
     config['profile'].pop('s2', None)
+    if family == 'OSSE' and path in ('mesh', 'step'):
+        # The file's own resolutions put 60,000 control points on this wall.
+        config['mesh'].update(throatResolution=16, mouthResolution=32, rearResolution=60)
     # Explicit endpoint ZMapPoints (0,0,1,1) now resolve normally. The published
     # R-OSSE contour turns behind its mouth, so its infinite-baffle mesh/STEP
     # still has a specific geometry refusal rather than a sampling error.
@@ -154,11 +157,14 @@ def test_inactive_raw_ath_output_equals_absent_stretch(family, path, tmp_path, e
         assert artifact_payload(inactive) == base_payload
 
 
-@pytest.mark.parametrize('path', PUBLIC)
+@pytest.mark.parametrize('path,value', [
+    *(('resolve', value) for value in [
+        '0.1-0.2*sin(16*p)^128', '-1+0*p', '10001+0*p', '1e309-1e309', '1/0', '0*p',
+        'sin(p)^2-sin(p)^2', '0', '0.5', {'0': .5}, [.5]]),
+    # Every consumer normalises first, so the full value table needs one of them.
+    *((path, value) for path in PUBLIC[1:] for value in ['0*p', '0.5']),
+])
 @pytest.mark.parametrize('key', ['s1', 's2'])
-@pytest.mark.parametrize('value', ['0.1-0.2*sin(16*p)^128', '-1+0*p', '10001+0*p',
-                                  '1e309-1e309', '1/0', '0*p',
-                                  'sin(p)^2-sin(p)^2', '0', '0.5', {'0': .5}, [.5]])
 @pytest.mark.parametrize('companion', [0, .2])
 def test_no_coefficient_expression_can_reach_a_consumer(path, key, value, companion, tmp_path):
     config = {'mode': 'bare', 'profile': {'L': 80, 'a': 35, 's1': companion, 's2': companion, key: value},
@@ -189,8 +195,10 @@ def test_dataclass_does_not_canonicalize_away_a_dormant_expression(cls, key):
         cls(**{key: '0*p'})
 
 
-@pytest.mark.parametrize('path', PUBLIC)
-@pytest.mark.parametrize('value', [-1, float('nan'), float('inf'), 10001, 10**400, None, True])
+@pytest.mark.parametrize('path,value', [
+    *(('resolve', value) for value in [-1, float('nan'), float('inf'), 10001, 10**400, None, True]),
+    *((path, -1) for path in PUBLIC[1:]),
+])
 def test_invalid_numeric_coefficients_are_config_errors(path, value, tmp_path):
     config = {'profile': {'s1': value, 's2': 0}, 'mode': 'bare'}
     with pytest.raises(ConfigError):
@@ -246,9 +254,10 @@ COMPOSITIONS = [
 ]
 
 
-@pytest.mark.parametrize('path', PUBLIC)
-@pytest.mark.parametrize('section', ['profile', 'parameters'])
-@pytest.mark.parametrize('family,profile,guide,extra', COMPOSITIONS)
+@pytest.mark.parametrize('path,section,family,profile,guide,extra', [
+    *(('resolve', section, *case) for section in ['profile', 'parameters'] for case in COMPOSITIONS),
+    *((path, 'parameters', *COMPOSITIONS[3]) for path in PUBLIC[1:]),
+])
 def test_text_and_native_composition_refusals_have_identical_errors(path, section, family, profile, guide, extra, tmp_path):
     length = 'L = 160' if family == 'OSSE' else 'R = 200'
     with pytest.raises(ConfigError) as imported:
@@ -360,11 +369,18 @@ def test_native_precedence_cannot_hide_a_coefficient_expression(path, key, tmp_p
         consume(path, config, tmp_path)
 
 
-@pytest.mark.parametrize('family', ['FREEFORM', 'ICW'])
-@pytest.mark.parametrize('section', ['top', 'profile', 'parameters', 'parameters-only', 'secondary-profile', 'mesh', 'morph', 'source', 'output', 'enclosure', 'gcurve'])
+@pytest.mark.parametrize('family,refusal', [
+    ('FREEFORM', 'formula FREEFORM does not accept .* coefficient keys'),
+    ('ICW', 'shape keys are not valid with formula ICW')])
+# The key alone decides, whatever its value, so None covers every section.
+@pytest.mark.parametrize('section,value', [
+    *((section, None) for section in [
+        'top', 'profile', 'parameters', 'parameters-only', 'secondary-profile', 'mesh',
+        'morph', 'source', 'output', 'enclosure', 'gcurve']),
+    *((section, value) for section in ['top', 'profile'] for value in [0, .5, '0*p']),
+])
 @pytest.mark.parametrize('key', ['s1', 's2'])
-@pytest.mark.parametrize('value', [None, 0, .5, '0*p'])
-def test_foreign_family_refuses_every_supplied_stretch_entry(family, section, key, value):
+def test_foreign_family_refuses_every_supplied_stretch_entry(family, refusal, section, key, value):
     # Fully valid controls ensure removing the guard actually builds a profile.
     profiles = {
         'FREEFORM': {
@@ -386,7 +402,7 @@ def test_foreign_family_refuses_every_supplied_stretch_entry(family, section, ke
         config['profile'] = {key: value, **profiles[family]}
     else:
         config.setdefault(section, {})[key] = value
-    with pytest.raises(ConfigError, match='coefficient keys|shape keys'):
+    with pytest.raises(ConfigError, match=refusal):
         build_geometry_params(config)
 
 

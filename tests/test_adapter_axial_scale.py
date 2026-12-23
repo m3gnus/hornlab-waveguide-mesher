@@ -214,19 +214,35 @@ def test_transform_domain(xy,axis):
     with pytest.raises(ConfigError):resolve_geometry(c)
 
 
-@pytest.mark.parametrize("section,key,value",[("root","mode","freestanding"),("mesh","wall_thickness_mm",1),
-    ("profile","s",.01),("source","source_shape",1),("source","source_curv",1),
-    ("source","source_radius_mm",10),("mesh","topology_mode","legacy"),("mesh","surface_fit","approximate"),
-    ("root","parameters",{}),("root","Source",{}),("root","mouth_roundover_radius_mm",0),
-    ("root","gcurve",{}),("root","morph",{}),("profile","L",120),("profile","n",4),
-    ("profile","throat_adapter",{}),("mesh","axial_scale",1),("mesh","throat_res_mm",True),
-    ("mesh","angular_segments",True),("mesh","length_segments",2.5),("mesh","allow_large_mesh",1),
-    ("mesh","scale_to_metres",1),("root","quadrants","1234junk"),("mesh","quadrants",12),
-    ("root","output",{"unknown":3}),("mesh","surface_fit",[]),("mesh","surface_fit",{}),
-    ("mesh","topology_mode",[]),("root","output_path",[]),("profile",None,3.)])
-def test_original_supplied_intent_refused(section,key,value):
+REFUSED_INTENT={
+    "only bare zero-wall models":[("root","mode","freestanding"),("mesh","wall_thickness_mm",1)],
+    "termination must be zero":[("profile","s",.01)],
+    "native flat driver source":[("source","source_shape",1),("source","source_curv",1),("source","source_radius_mm",10)],
+    "acoustic topology and exact interpolating":[("mesh","topology_mode","legacy"),("mesh","surface_fit","approximate"),
+        ("mesh","surface_fit",[]),("mesh","surface_fit",{}),("mesh","topology_mode",[])],
+    "unsupported root controls: {key}":[("root","parameters",{}),("root","Source",{}),
+        ("root","mouth_roundover_radius_mm",0),("root","gcurve",{}),("root","morph",{})],
+    "unsupported profile controls: {key}":[("profile","L",120),("profile","n",4),("profile","throat_adapter",{}),
+        ("profile",None,3.)],
+    "unsupported mesh controls: {key}":[("mesh","axial_scale",1)],
+    "{key} must be a finite scalar":[("mesh","throat_res_mm",True),("mesh","angular_segments",True)],
+    "{key} must be a positive integer":[("mesh","length_segments",2.5)],
+    "{key} must be a boolean":[("mesh","allow_large_mesh",1),("mesh","scale_to_metres",1)],
+    "{key} must be exactly 1234":[("root","quadrants","1234junk"),("mesh","quadrants",12)],
+    "output supports only path and output_path":[("root","output",{"unknown":3})],
+    "{key} must be a string or null":[("root","output_path",[])],
+}
+
+
+def test_the_unchanged_refusal_recipe_is_valid():
+    assert resolve_geometry(config()).geometry is not None
+
+
+@pytest.mark.parametrize("refusal,section,key,value",[
+    (refusal.format(key=row[1]),*row) for refusal,rows in REFUSED_INTENT.items() for row in rows])
+def test_original_supplied_intent_refused(refusal,section,key,value):
     c=config();(c if section=="root" else c.setdefault(section,{}))[key]=value
-    with pytest.raises(ConfigError):resolve_geometry(c)
+    with pytest.raises(ConfigError,match=refusal):resolve_geometry(c)
 
 
 @pytest.mark.parametrize("payload",[None,{}, {"mode":"off"}])

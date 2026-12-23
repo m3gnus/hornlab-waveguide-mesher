@@ -9,9 +9,12 @@ from hornlab_mesher import mesher, tessellation
 from hornlab_mesher.config_builder import build_from_config, resolve_geometry
 from hornlab_mesher.geometry import MeshDensity
 
+READS_DEVIATION_REPORT = True
+FIXTURES = Path(__file__).parent / 'fixtures/tessellation_report'
+
 
 def bare_config():
-    current = json.loads(Path('tests/fixtures/tessellation_report/OS01-default.json').read_text())
+    current = json.loads((FIXTURES / 'OS01-default.json').read_text())
     current['mode'] = 'bare'
     current['mesh'].update(wallThickness=0, throat_res_mm=10, mouth_res_mm=10,
                            rear_res_mm=10)
@@ -74,8 +77,9 @@ def test_report_keeps_the_achieved_gap_when_an_explicit_floor_limits_accuracy(tm
     geometry = resolve_geometry(current).geometry
     density = MeshDensity(throat_res_mm=10, mouth_res_mm=10, rear_res_mm=10,
                           min_size_mm=5, max_size_mm=20, surface_deviation_mm=0.001)
-    _, info = mesher.build_mesh_with_info(
-        geometry, density, tmp_path / 'limited.msh', surface_deviation_triangle_budget=0,
-    )
+    # The default facet budget is enough to see the gap; test_surface_deviation
+    # keeps the exhaustive measurements.
+    _, info = mesher.build_mesh_with_info(geometry, density, tmp_path / 'limited.msh')
     assert info.metadata['surface_deviation_mm'] == 0.001
+    assert info.metadata['surface_deviation']['sampled_triangle_count'] > 0
     assert info.metadata['surface_deviation']['peak_mm'] > 1.5 * 0.001

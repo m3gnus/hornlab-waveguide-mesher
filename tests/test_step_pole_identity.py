@@ -5,9 +5,10 @@ prune does not have to delete every pole vertex at once (quadratic in gmsh).
 Each case exports the same design in two fresh processes, one with the poles
 dropped and one with them kept (a second export in one process renumbers OCC's
 assembly counters), and compares the STEP text with only the timestamp masked.
-Measured 14 Nov, the point-grid, OSSE, R-OSSE (enclosure and curled) and
-native-expression cases drop poles; the other native, FREEFORM and ATH cases
-drop none and are controls that the context leaves them untouched.
+The worker counts the patches whose poles the context dropped. The point-grid,
+OSSE, R-OSSE (enclosure and curled) and native-expression cases must drop some.
+The others drop none, so both exports run the same code: two of them are still
+exported twice as controls, the rest only once.
 Both runs must use serial OCC: WG keeps Geometry.OCCParallel off until a
 cross-platform qualification exists.
 """
@@ -86,10 +87,30 @@ CASES = {
 }
 
 
-def _export(name: str, target: Path, keep_poles: bool) -> float:
-    """Worker body: export one case, return the OCCParallel value it wrote with."""
+DROPS_POLES = {"point-grid-freestanding", "osse-freestanding", "rosse-enclosure",
+               "rosse-curled-freestanding", "native-expressions"}
+CONTROLS = {"freeform-coarse", "adapter-controls"}
+
+
+class _CountedFlag:
+    """``_DROP_POLES`` that counts the patches it made drop their poles."""
+
+    def __init__(self, flag):
+        self.flag, self.dropped = flag, 0
+        self.set, self.reset = flag.set, flag.reset
+
+    def get(self):
+        value = self.flag.get()
+        self.dropped += bool(value)
+        return value
+
+
+def _export(name: str, target: Path, keep_poles: bool) -> tuple[float, int]:
+    """Worker body: export one case, return the OCCParallel value it wrote with
+    and how many patches dropped their poles because of the context."""
     if keep_poles:
         _occ.drop_bspline_poles = contextlib.nullcontext
+    flag = _occ._DROP_POLES = _CountedFlag(_occ._DROP_POLES)
     design = CASES[name]()
     parallel = []
     write = gmsh.write
@@ -105,7 +126,7 @@ def _export(name: str, target: Path, keep_poles: bool) -> float:
     else:
         write_step(design, target)
     assert len(parallel) == 1
-    return parallel[0]
+    return parallel[0], flag.dropped
 
 
 def _masked(path: Path) -> str:
@@ -113,17 +134,22 @@ def _masked(path: Path) -> str:
     return re.sub(r"'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d'", "'TIME'", text)
 
 
-def _run(name: str, target: Path, keep_poles: bool) -> float:
+def _run(name: str, target: Path, keep_poles: bool) -> tuple[float, int]:
     script = ("import sys; from tests.test_step_pole_identity import _export; "
-              "print(_export(sys.argv[1], __import__('pathlib').Path(sys.argv[2]), sys.argv[3] == '1'))")
+              "print(*_export(sys.argv[1], __import__('pathlib').Path(sys.argv[2]), sys.argv[3] == '1'))")
     done = subprocess.run([sys.executable, "-c", script, name, str(target), "1" if keep_poles else "0"],
                           cwd=ROOT, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr[-2000:]
-    return float(done.stdout.strip().splitlines()[-1])
+    parallel, dropped = done.stdout.strip().splitlines()[-1].split()
+    return float(parallel), int(dropped)
 
 
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_dropping_poles_does_not_change_the_step(tmp_path, name):
-    assert _run(name, tmp_path / "dropped.step", keep_poles=False) == 0
-    assert _run(name, tmp_path / "kept.step", keep_poles=True) == 0
+    parallel, dropped = _run(name, tmp_path / "dropped.step", keep_poles=False)
+    assert parallel == 0
+    assert (dropped > 0) == (name in DROPS_POLES)
+    if name not in DROPS_POLES | CONTROLS:
+        return
+    assert _run(name, tmp_path / "kept.step", keep_poles=True) == (0, 0)
     assert _masked(tmp_path / "dropped.step") == _masked(tmp_path / "kept.step")

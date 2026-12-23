@@ -32,16 +32,25 @@ def invoke(entry,c,path):
     return write_step_from_config(c,path,full_model=entry=="cad-full")
 
 
-@pytest.mark.parametrize("marker",["OSSE-ADAPTER","OSSE-ROUNDOVER","OSSE-AXIAL"])
-@pytest.mark.parametrize("entry",["params","resolve","dimensions","preview","cad-full","cad-raw"])
-@pytest.mark.parametrize("patch",[
+# Entry points can rewrite coverage and placement for each marker, so those two
+# run for all markers; the rest go through the shared validator.
+REWRITTEN=[
     {"quadrants":"1234garbage"},
     {"vertical_offset_mm":7,"mesh":{"vertical_offset_mm":8}},
+]
+VALIDATED=[
     {"mesh":{"scale_to_metres":"false"}},
     {"mesh":{"allow_large_mesh":True,"allowLargeMesh":False}},
     {"mesh":{"angular_segments":32,"angularSegments":64}},
     {"profile":{"type":"OSSE"}},
+]
+
+
+@pytest.mark.parametrize("marker,patch",[
+    *(("OSSE-AXIAL",patch) for patch in REWRITTEN+VALIDATED),
+    *((marker,patch) for marker in ("OSSE-ADAPTER","OSSE-ROUNDOVER") for patch in REWRITTEN),
 ])
+@pytest.mark.parametrize("entry",["params","resolve","dimensions","preview","cad-full","cad-raw"])
 def test_raw_native_intent_refuses_before_rewrites(marker,entry,patch,tmp_path):
     c=native_config(marker)
     for key,value in patch.items():
@@ -54,9 +63,11 @@ def test_raw_native_intent_refuses_before_rewrites(marker,entry,patch,tmp_path):
     assert output.read_bytes()==b"owned output"
 
 
-@pytest.mark.parametrize("marker",["OSSE-ADAPTER","OSSE-ROUNDOVER","OSSE-AXIAL"])
-@pytest.mark.parametrize("override",[0,1,"true",[],{}])
-@pytest.mark.parametrize("entry",["resolve","build"])
+@pytest.mark.parametrize("marker,override,entry",[
+    *(("OSSE-AXIAL",override,"resolve") for override in (0,1,"true",[],{})),
+    ("OSSE-ADAPTER",1,"resolve"),("OSSE-ROUNDOVER",1,"resolve"),
+    *((marker,1,"build") for marker in ("OSSE-ADAPTER","OSSE-ROUNDOVER","OSSE-AXIAL")),
+])
 def test_api_override_refuses_before_native_early_return(marker,override,entry,tmp_path):
     c=native_config(marker);before=copy.deepcopy(c)
     with pytest.raises(ConfigError):

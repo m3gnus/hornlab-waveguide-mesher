@@ -614,7 +614,15 @@ def test_versioned_imported_grids_match_pinned_baselines(name, version, fixture)
 def test_versioned_imported_previews_match_pinned_baselines(name, lod, version, fixture):
     cfg = regression_config(name)
     cfg[TEXT_IMPORT_VERSION_KEY] = version
-    for surface in build_preview_geometry(cfg, PreviewOptionsV1(lod=lod)).surfaces:
+    surfaces = build_preview_geometry(cfg, PreviewOptionsV1(lod=lod)).surfaces
+    prefix = f'{name}/preview/{lod}/'
+    with np.load(Path(__file__).parent / 'fixtures' / fixture) as pins:
+        keys = [key.removeprefix(prefix).split('/') for key in pins if key.startswith(prefix)]
+    # The saved preview says which surfaces exist: none lost, added or repeated.
+    roles = sorted(role for role, field in keys if field == 'positions')
+    assert roles and roles == sorted(role for role, field in keys if field == 'indices')
+    assert sorted(surface.role for surface in surfaces) == roles
+    for surface in surfaces:
         for field in ('positions', 'indices'):
             assert_pinned(getattr(surface, field), fixture, f'{name}/preview/{lod}/{surface.role}/{field}')
 

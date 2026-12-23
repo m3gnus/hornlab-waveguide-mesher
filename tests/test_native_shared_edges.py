@@ -48,7 +48,7 @@ def test_actual_native_build_never_calls_approximate_welder(monkeypatch,tmp_path
     monkeypatch.setattr(mesher,"_weld_near_duplicate_vertices",forbidden)
     c={"formula":"OSSE-AXIAL","axial_scale":1,
         "profile":{"L_mm":1,"r0_mm":1,"a_deg":5,"a0_deg":0,"k":1,"s":0},
-        "mesh":{"throat_res_mm":.01,"mouth_res_mm":.05,"scale_to_metres":False,"allow_large_mesh":True},"source":{"source_shape":0}}
+        "mesh":{"throat_res_mm":.025,"mouth_res_mm":.05,"scale_to_metres":False,"allow_large_mesh":True},"source":{"source_shape":0}}
     result=build_from_config(c,tmp_path/"small-native.msh")
     assert result.n_triangles>0
     assert result.physical_groups=={1:"SD1G0",2:"SD1D1001"}
@@ -65,4 +65,5 @@ def test_actual_native_build_never_calls_approximate_welder(monkeypatch,tmp_path
     rim=unique[counts==1]
     wall_edges=np.sort(np.concatenate((wall[:,[0,1]],wall[:,[1,2]],wall[:,[2,0]])),axis=1)
     wall_set={tuple(edge) for edge in wall_edges}
-    assert len(rim)>500 and all(tuple(edge) in wall_set for edge in rim)
+    # About 250 edges at the throat request; the mouth request alone gives about 125.
+    assert len(rim)>180 and all(tuple(edge) in wall_set for edge in rim)

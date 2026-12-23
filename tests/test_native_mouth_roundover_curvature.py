@@ -8,6 +8,12 @@ from hornlab_mesher.preview import build_preview_geometry, PreviewOptionsV1
 from test_native_mouth_roundover import config
 
 
+@pytest.fixture(scope="module")
+def preview():
+    """One read-only build of the default recipe for every signed-curvature check."""
+    return build_preview_geometry(config(), PreviewOptionsV1(include_curvature=True))
+
+
 def fundamental_forms(position, first, second, normal):
     """Independent meridian/azimuth fundamental forms at azimuth zero."""
     z, radius = position
@@ -25,9 +31,8 @@ def fundamental_forms(position, first, second, normal):
 
 
 @pytest.mark.parametrize("role", ["horn.inner", "horn.outer", "wall.rear_return"])
-def test_body_and_rear_curvatures_match_oriented_fundamental_forms(role):
+def test_body_and_rear_curvatures_match_oriented_fundamental_forms(preview, role):
     c = config()
-    preview = build_preview_geometry(c, PreviewOptionsV1(include_curvature=True))
     surface = next(s for s in preview.surfaces if s.role == role)
     normal = surface.normals[0]
     position = surface.positions[0]
@@ -53,9 +58,8 @@ def test_body_and_rear_curvatures_match_oriented_fundamental_forms(role):
 
 @pytest.mark.parametrize("role,outer", [("horn.inner",False),("horn.outer",True)])
 @pytest.mark.parametrize("station", ["turn", "forward", "backward", "end"])
-def test_lip_curvatures_match_oriented_fundamental_forms(role,outer,station):
+def test_lip_curvatures_match_oriented_fundamental_forms(preview,role,outer,station):
     c = config()
-    preview = build_preview_geometry(c, PreviewOptionsV1(include_curvature=True))
     surface = next(s for s in preview.surfaces if s.role == role)
     radius = c["mesh"]["mouth_roundover_radius_mm"]-(c["mesh"]["wall_thickness_mm"] if outer else 0)
     p = c["profile"]
@@ -95,12 +99,11 @@ def test_normal_reversal_reverses_signed_curvatures(radius,slope,second):
     if radius==2.:assert principal<0
 
 
-def test_flat_caps_and_annulus_curvature_stays_zero():
-    preview = build_preview_geometry(config(), PreviewOptionsV1(include_curvature=True))
-    for surface in preview.surfaces:
-        if surface.role in {"source_cap","wall.rear_cap","mouth_rim"}:
-            np.testing.assert_array_equal(surface.curvature_mean,0.)
-            np.testing.assert_array_equal(surface.curvature_principal,0.)
+def test_flat_caps_and_annulus_curvature_stays_zero(preview):
+    for role in ("source_cap","wall.rear_cap","mouth_rim"):
+        surface, = [s for s in preview.surfaces if s.role == role]
+        np.testing.assert_array_equal(surface.curvature_mean,0.)
+        np.testing.assert_array_equal(surface.curvature_principal,0.)
 
 
 @pytest.mark.parametrize("inward", [True,False])

@@ -108,7 +108,11 @@ def test_cut_reaches_preview_mesh_and_step(tmp_path):
     cfg['mesh'].update(throatResolution=8, mouthResolution=20, maxTriangles=50000)
     expected = reference('trunc-10-linear')
     preview = build_preview_geometry(cfg)
-    assert any(surface.role == 'horn.inner' for surface in preview.surfaces)
+    inner = next(surface for surface in preview.surfaces if surface.role == 'horn.inner')
+    throat = inner.positions[:preview.metadata['actual_segment_counts']['horn_phi']]
+    np.testing.assert_allclose(np.linalg.norm(throat[:, :2], axis=1), expected[0, 0, 0],
+                               rtol=0, atol=.001)
+    assert np.max(np.abs(throat[:, 2])) < 1e-9
     built = build_from_config(cfg, tmp_path / 'cut.msh')
     info = load_mesh(built.mesh_path)
     assert info.n_triangles > 0

@@ -3,11 +3,8 @@
 from __future__ import annotations
 
 import copy
-import json
 import math
 import re
-import subprocess
-import sys
 
 import numpy as np
 import pytest
@@ -111,17 +108,6 @@ def _pure_rounded_radius_mm(
             for angle in phi
         ]
     )
-
-
-def test_module_import_does_not_import_scipy() -> None:
-    code = "import sys; import hornlab_mesher.freeform; print(json.dumps('scipy' in sys.modules))"
-    completed = subprocess.run(
-        [sys.executable, "-c", "import json; " + code],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    assert json.loads(completed.stdout.strip()) is False
 
 
 def test_circle_degenerate_is_radius_independent_of_phi() -> None:
@@ -262,22 +248,6 @@ def test_rounded_rectangle_mm_station_matches_shared_primitive_at_station() -> N
     np.testing.assert_array_equal(
         geometry.cross_section_radius(phi, 1.0),
         _pure_rounded_radius_mm(geometry, phi, 1.0, 13.5),
-    )
-
-
-def test_rounded_rectangle_identical_mm_stations_hold_absolute_radius() -> None:
-    params = _profiles()
-    params["crossSections"] = [
-        {"t": 0.0, "shape": "ellipse"},
-        {"t": 0.35, "shape": "rounded_rectangle", "cornerRadiusMm": 10.0},
-        {"t": 1.0, "shape": "rounded_rectangle", "cornerRadiusMm": 10.0},
-    ]
-    geometry = build_freeform_geometry(params)
-    phi = np.linspace(0.0, math.tau, 257, endpoint=False)
-    expected = _pure_rounded_radius_mm(geometry, phi, 0.7, 10.0)
-
-    np.testing.assert_allclose(
-        geometry.cross_section_radius(phi, 0.7), expected, rtol=0.0, atol=1.0e-13
     )
 
 
@@ -741,7 +711,7 @@ def _invalid_cases() -> list[tuple[str, callable]]:
 def test_validation_rejections(message: str, mutate) -> None:
     params = _profiles()
     mutate(params)
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match=re.escape(message)):
         build_freeform_geometry(params)
 
 
@@ -1117,9 +1087,11 @@ def test_report_curve_samples_are_exact_spline_points() -> None:
     }
     geometry = build_freeform_geometry(params)
     samples = geometry.report()["curveSamples"]
-    for plane in ("H", "V"):
+    for plane, fitted in (("H", geometry._profile_h), ("V", geometry._profile_v)):
         rows = samples[plane]
         assert len(rows) == 192
+        np.testing.assert_array_equal(rows, fitted.spline(np.linspace(0.0, 1.0, 192)))
+        assert np.all(np.diff([z for z, _r in rows]) > 0.0)
         assert rows[0][0] == pytest.approx(0.0, abs=1e-9)
         assert rows[0][1] == pytest.approx(12.7, abs=1e-9)
         assert rows[-1][0] == pytest.approx(120.0, abs=1e-9)

@@ -120,25 +120,45 @@ def test_preview_normals_signed_curvature_and_continuous_fidelity(lod,end):
     assert np.min(np.einsum('ij,ij->i',np.cross(triangles[:,1]-triangles[:,0],triangles[:,2]-triangles[:,0]),normals))>0
 
 
-@pytest.mark.parametrize("section,key,value",[
-    ("root","type","OSSE"),("profile","formula","ICW"),("parameters","type","R-OSSE"),
-    ("root","axial_scale",1),("root","throat_adapter",{"mode":"off"}),("root","source_body",None),
-    ("root","cross_section",{}),("root","enclosure",{}),("root","parameters",{}),
-    ("profile","s",.2),("profile","n",4),("profile","q",.9),("profile","a_deg","80"),
-    ("profile","throatExtLength",0),("mesh","mouth_roundover_radius_mm",0),
-    ("mesh","wall_thickness_mm",1),("source","source_shape",1),("source","source_radius_mm",12),
-    ("source","source_curv",1),("mesh","surface_fit","approximate"),("mesh","topology_mode","legacy"),
-    ("mesh","quadrants","1234x"),("root","quadrants",True),("root","vertical_offset_mm",8),
-    ("mesh","length_segments",False),("mesh","angular_segments",1.5),("mesh","max_triangles",10**400),
-    ("mesh","allow_large_mesh",1),("mesh","scale_to_metres","false"),("mesh","mouth_res_mm",0),
-    ("profile","L_mm",.1),("profile","r0_mm",.5),("profile","k",.1),
-    ("profile","a_deg",76),("profile","a0_deg",40),("root","scale",.001),
-    ("mesh","vertical_offset_mm",10001),
-])
-@pytest.mark.parametrize("entry",[resolve_geometry,build_preview_geometry,canonical_dimensions])
-def test_original_unsupported_intent_refuses(section,key,value,entry):
+REFUSED_INTENT={
+    "must agree with the native formula marker":[("root","type","OSSE"),("profile","formula","ICW"),
+        ("parameters","type","R-OSSE")],
+    "OSSE-ARC carries additional native features":[("root","axial_scale",1)],
+    "SOURCE-DISK must stay alone":[("root","source_body",None)],
+    "unsupported root controls: {key}":[("root","throat_adapter",{"mode":"off"}),("root","cross_section",{}),
+        ("root","enclosure",{}),("root","parameters",{})],
+    "termination must be zero":[("profile","s",.2)],
+    "only canonical scalar unterminated profile controls":[("profile","n",4),("profile","q",.9),
+        ("profile","throatExtLength",0)],
+    "opening angles require":[("profile","a_deg","80"),("profile","a_deg",76),("profile","a0_deg",40)],
+    "unsupported mesh controls: {key}":[("mesh","mouth_roundover_radius_mm",0)],
+    "only bare models with zero wall":[("mesh","wall_thickness_mm",1)],
+    "only the native flat source":[("source","source_shape",1),("source","source_radius_mm",12),
+        ("source","source_curv",1)],
+    "acoustic topology and an interpolating fit":[("mesh","surface_fit","approximate"),("mesh","topology_mode","legacy")],
+    "quadrants must be exactly 1234":[("mesh","quadrants","1234x"),("root","quadrants",True)],
+    "vertical placement controls must agree":[("root","vertical_offset_mm",8)],
+    "{key} must be a finite scalar":[("mesh","length_segments",False),("mesh","max_triangles",10**400)],
+    "{key} must be a positive integer":[("mesh","angular_segments",1.5)],
+    "{key} must be a boolean":[("mesh","allow_large_mesh",1),("mesh","scale_to_metres","false")],
+    "{key} must be in":[("mesh","mouth_res_mm",0)],
+    "physical length, throat radius, k or finished placement":[("profile","L_mm",.1),("profile","r0_mm",.5),
+        ("profile","k",.1),("mesh","vertical_offset_mm",10001)],
+    "both scales must be in":[("root","scale",.001)],
+}
+REFUSED_ROWS=[(refusal.format(key=row[1]),*row) for refusal,rows in REFUSED_INTENT.items() for row in rows]
+# Preview and dimensions rewrite coverage and placement themselves, so the rows
+# such a rewrite could swallow run there too.
+REWRITTEN_ROWS=[row for row in REFUSED_ROWS if row[1:3] in {("root","type"),("mesh","quadrants"),
+    ("root","quadrants"),("root","vertical_offset_mm"),("mesh","vertical_offset_mm")}]
+
+
+@pytest.mark.parametrize("entry,refusal,section,key,value",[
+    *((resolve_geometry,*row) for row in REFUSED_ROWS),
+    *((entry,*row) for entry in (build_preview_geometry,canonical_dimensions) for row in REWRITTEN_ROWS)])
+def test_original_unsupported_intent_refuses(entry,refusal,section,key,value):
     c=config();(c if section=="root" else c.setdefault(section,{}))[key]=value
-    with pytest.raises(ConfigError):entry(c)
+    with pytest.raises(ConfigError,match=refusal):entry(c)
 
 
 @pytest.mark.parametrize("value",[None,False,{},[],{"mode":"off"},
@@ -159,11 +179,10 @@ def test_coupled_geometric_domain_refuses(key,value):
 
 @pytest.mark.parametrize("key",["terminating_arc","terminatingArc","Terminating_Arc"])
 @pytest.mark.parametrize("section",["root","profile","parameters","mesh","source","output"])
-@pytest.mark.parametrize("value",[None,{}])
-def test_every_supplied_arc_intent_requires_exact_root_and_marker(key,section,value):
+def test_every_supplied_arc_intent_requires_exact_root_and_marker(key,section):
     c=config();c["formula"]="OSSE";c.pop("terminating_arc")
-    (c if section=="root" else c.setdefault(section,{}))[key]=value
-    with pytest.raises(ConfigError):resolve_geometry(c)
+    (c if section=="root" else c.setdefault(section,{}))[key]=None
+    with pytest.raises(ConfigError,match="terminating_arc requires OSSE-ARC and the exact root"):resolve_geometry(c)
 
 
 def test_missing_payload_unknown_fields_and_body_only_consumers_refuse():

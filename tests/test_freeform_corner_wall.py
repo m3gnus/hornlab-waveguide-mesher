@@ -152,6 +152,8 @@ def test_rounded_corner_enclosure(
             assert corner['mesh'][plane]['jumpErrorDeg'] <= .5
             assert corner['mesh'][plane]['maxRadialDeviationMm'] <= .25
             assert corner['occMaxRadialDeviationMm'][plane] <= .25
+    if quadrants == '1234':
+        return  # STEP always holds the full model: the half model exports it.
     path, info = write_step_from_config(config, tmp_path / 'rounded.step')
     assert info.body == 'solid' and info.volume_mm3 > 0
     solids = _reimported_solids(path)
@@ -307,14 +309,22 @@ def test_real_corner_acceptance(session, tmp_path, case, mode):
         assert abs(records[0]['azimuths'][2]['occJumpDeg']) <= .5
     # Sampled maxima, fixed-z half-plane intersections; also retain off-axis mesh error.
     wall_xyz, tri = wall_triangles(built.mesh_surface_groups['inner'])
-    off_axis = {}
-    for deg in (45, 135, 225, 315):
-        phi = math.radians(deg)
-        section = mesh_sections(wall_xyz, tri, phi)
-        z_grid = np.linspace(*built.axial_bounds_mm, 121)
-        expected = lambda z: float(geometry.freeform_wall.radius(phi, z, built.freeform_wall_points_mm))
-        off_axis[deg] = {'occ': max(abs(occ_radius(built.mesh_surface_groups['inner'], phi, z, expected(z)) - expected(z)) for z in z_grid),
-                         'mesh': max(abs(mesh_radius(section, z) - expected(z)) for z in z_grid)}
+    degrees = (45, 135, 225, 315)
+
+    def off_axis_errors(group, xyz, tri, recipe, points, stations):
+        # One evaluation per station serves all four half-planes.
+        expected = np.array([recipe.radius(np.radians(degrees), z, points) for z in stations])
+        errors = {}
+        for deg, radii in zip(degrees, expected.T, strict=True):
+            phi = math.radians(deg)
+            section = mesh_sections(xyz, tri, phi)
+            errors[deg] = {
+                'occ': max(abs(occ_radius(group, phi, z, r) - r) for z, r in zip(stations, radii)),
+                'mesh': max(abs(mesh_radius(section, z) - r) for z, r in zip(stations, radii))}
+        return errors
+
+    off_axis = off_axis_errors(built.mesh_surface_groups['inner'], wall_xyz, tri, geometry.freeform_wall,
+                               built.freeform_wall_points_mm, np.linspace(*built.axial_bounds_mm, 121))
     # Ordinary surface/solid STEP writer, not gmsh.write as a proxy.
     path, info = write_step(geometry, tmp_path / f'{case}.step')
     assert path.stat().st_size > 1000
@@ -341,14 +351,8 @@ def test_real_corner_acceptance(session, tmp_path, case, mode):
     gmsh.model.occ.synchronize()
     mesh(smooth_built)
     smooth_xyz, smooth_tri = wall_triangles(smooth_built.mesh_surface_groups['inner'])
-    smooth_errors = {}
-    for deg in (45,135,225,315):
-        phi = math.radians(deg)
-        section = mesh_sections(smooth_xyz, smooth_tri, phi)
-        samples = np.linspace(0,120,121)
-        expected = lambda z: float(baseline_recipe.radius(phi,z,baseline.inner_points))
-        smooth_errors[deg] = {'occ': max(abs(occ_radius(smooth_built.mesh_surface_groups['inner'],phi,z,expected(z))-expected(z)) for z in samples),
-                              'mesh': max(abs(mesh_radius(section,z)-expected(z)) for z in samples)}
+    smooth_errors = off_axis_errors(smooth_built.mesh_surface_groups['inner'], smooth_xyz, smooth_tri,
+                                    baseline_recipe, baseline.inner_points, np.linspace(0, 120, 121))
     evidence = {'case':case, 'mode':mode, **built.metadata['cornerWall'],
                 'offAxisMm':off_axis, 'smoothOffAxisMm':smooth_errors}
     (tmp_path / f'{case}-measurements.json').write_text(json.dumps(evidence, indent=2))
@@ -439,6 +443,8 @@ def test_reduced_corner_mesh_and_step(tmp_path, quadrants, mode, endpoints_only)
     assert len(corners) == (0 if endpoints_only else 1)
     if corners:
         assert len(corners[0]['azimuths']) == 8
+    if quadrants != ('12' if mode == 'enclosure' else '1'):
+        return  # Every symmetry cut exports the same full model.
     from hornlab_mesher import write_step_from_config
     path, info = write_step_from_config(config, tmp_path / f'{quadrants}.step')
     assert path.stat().st_size > 1000
@@ -538,14 +544,14 @@ def test_tolerance_inflated_crease_public_build(tmp_path):
 
 @pytest.mark.parametrize('case,mode', [('a', 'bare'), ('b', 'freestanding')])
 def test_corner_build_timing(session, tmp_path, case, mode):
-    from time import perf_counter
+    from time import process_time  # other work on the machine must not count
     config = case_config(case, mode)
     config['mesh'].update(throat_res_mm=3, mouth_res_mm=3, rear_res_mm=3)
     timings = {}
     for label, cfg in [('smooth', without_corners(config)), ('corner', config)]:
-        start = perf_counter()
+        start = process_time()
         build_from_config(cfg, tmp_path / f'{label}.msh')
-        timings[label] = perf_counter() - start
+        timings[label] = process_time() - start
     (tmp_path / 'timing.json').write_text(json.dumps(timings))
     assert timings['corner'] <= 3 * timings['smooth'] + 2, timings
 

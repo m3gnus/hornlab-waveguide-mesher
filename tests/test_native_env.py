@@ -6,9 +6,10 @@ kept the old value, so the damage is invisible from Python and only shows
 through ``GetEnvironmentVariableW``. Anything afterwards that resolves an
 executable or lazily loads a DLL through PATH then fails for no visible reason.
 
-The mesher opens a session in exactly two places, each only when no session is
-active: ``build_mesh_with_info`` and ``write_step``. Both must open and close
-that session inside ``native_env.preserve_native_windows_path``.
+The mesher opens a session in three places, each only when no session is active.
+``build_mesh_with_info`` and ``write_step`` must open and close it inside
+``native_env.preserve_native_windows_path``. ``preview.ath_import`` opens it
+inside the guard but closes it outside.
 
 The wiring tests run on every platform with a fake ``gmsh`` module, so they do
 not depend on whether some other test left a real session open. The
@@ -28,6 +29,7 @@ import pytest
 
 import hornlab_mesher.cad as cad_module
 import hornlab_mesher.mesher as mesher_module
+import hornlab_mesher.preview.ath_import as preview_module
 from hornlab_mesher import MesherError
 from hornlab_mesher.geometry import OsseHornGeometry
 
@@ -117,7 +119,7 @@ def _install_recorder(monkeypatch: pytest.MonkeyPatch) -> _GuardRecorder:
     recorder = _GuardRecorder()
     # raising=False so that, on code without the guard, the test still runs
     # and fails on the assertion that explains what is missing.
-    for module in (mesher_module, cad_module):
+    for module in (mesher_module, cad_module, preview_module):
         monkeypatch.setattr(
             module, "preserve_native_windows_path", recorder.guard, raising=False
         )
@@ -150,6 +152,40 @@ def test_a_session_someone_else_opened_is_left_to_its_owner(
 
     with pytest.raises(MesherError):
         entry(tmp_path)
+
+    assert fake.calls == []
+    assert recorder.entries == 0
+
+
+def test_the_preview_opens_its_session_inside_the_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorder = _install_recorder(monkeypatch)
+    fake = _FakeGmsh(lambda: recorder.depth)
+    monkeypatch.setitem(sys.modules, "gmsh", fake)
+
+    with pytest.raises(_StopAfterOpen):
+        with preview_module._model():
+            pass
+
+    # Where the close sits relative to the guard is not asserted: it is outside
+    # today, and moving it inside would be an improvement.
+    assert [name for name, _ in fake.calls] == ["initialize", "finalize"]
+    assert fake.calls[0] == ("initialize", 1)
+
+
+def test_the_preview_leaves_a_borrowed_session_to_its_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorder = _install_recorder(monkeypatch)
+    fake = _FakeGmsh(lambda: recorder.depth, active=True)
+    # The preview first saves the options it is about to change.
+    fake.option.getNumber = lambda name: 0.0
+    monkeypatch.setitem(sys.modules, "gmsh", fake)
+
+    with pytest.raises(_StopAfterOpen):
+        with preview_module._model():
+            pass
 
     assert fake.calls == []
     assert recorder.entries == 0

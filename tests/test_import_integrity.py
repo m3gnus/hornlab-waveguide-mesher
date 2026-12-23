@@ -4,6 +4,7 @@ import meshio
 
 from hornlab_mesher.config_parser import ConfigError, parse_text_config
 from hornlab_mesher.config_builder import resolve_geometry, build_from_config
+from hornlab_mesher.profile_formulas import calculate_osse
 from hornlab_mesher.profile_sampling import build_point_grid_arrays
 from hornlab_mesher.edges import build_edge_table
 
@@ -110,8 +111,16 @@ def test_ambiguous_zmap_preserves_native_and_versioned_ath_geometry(
     params, _, _ = build_geometry_params(config)
     assert params['zMapKind'] == expected_kind
     actual = build_point_grid_arrays(params)
-    expected = build_point_grid_arrays({**params, 'zMapKind': expected_kind})
-    np.testing.assert_array_equal(actual['inner_grid'], expected['inner_grid'])
+    # Rows in millimetres: the six stations as written, or the straight line
+    # the same numbers describe as control points. No azimuth may differ.
+    z_mm = [0, 0, 50, 50, 100, 100] if expected_kind == 'samples' else [0, 20, 40, 60, 80, 100]
+    radius_mm = [calculate_osse(float(z), 0.0, params)[1]
+                 for z in z_mm]
+    grid = actual['inner_grid']
+    np.testing.assert_allclose(grid[..., 2], np.broadcast_to(z_mm, grid.shape[:2]),
+                               rtol=0, atol=1e-9)
+    np.testing.assert_allclose(np.linalg.norm(grid[..., :2], axis=2),
+                               np.broadcast_to(radius_mm, grid.shape[:2]), rtol=0, atol=1e-9)
     np.testing.assert_allclose(actual['slice_map'],
                                stations if expected_kind == 'samples' else np.linspace(0, 1, 6),
                                rtol=0, atol=1e-15)

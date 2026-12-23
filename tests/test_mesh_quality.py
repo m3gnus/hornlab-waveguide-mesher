@@ -16,6 +16,7 @@ import math
 import numpy as np
 import pytest
 
+from hornlab_mesher import mesher
 from hornlab_mesher.geometry import MeshDensity, OsseHornGeometry
 from hornlab_mesher.mesher import MesherError, build_mesh_with_info
 from hornlab_mesher.quality import (
@@ -23,6 +24,7 @@ from hornlab_mesher.quality import (
     FAIL_P1_ANGLE_DEG,
     SLIVER_ANGLE_DEG,
     WARN_P1_ANGLE_DEG,
+    QualityGateResult,
     chord_deviation_report,
     element_shape_report,
     evaluate_quality_gate,
@@ -263,7 +265,49 @@ class TestBuildIntegration:
         assert quality["element_shape"]["p1_angle_deg"] > 0.0
         assert quality["chord_deviation"]["edge_count"] > 0
 
-    def test_an_unknown_gate_mode_is_refused(self, tmp_path):
+    @pytest.mark.parametrize("mode", ["strict", "report"])
+    def test_a_failed_strict_gate_leaves_the_previous_mesh_alone(
+        self, tmp_path, monkeypatch, mode
+    ):
+        """Only strict mode refuses, and refusing must not touch the old file."""
+
+        verdicts = []
+
+        def failing(quality, *, strict=False):
+            assert quality["measured"]
+            verdicts.append(strict)
+            return QualityGateResult(passed=False, failures=("too thin on purpose",))
+
+        monkeypatch.setattr(mesher, "evaluate_quality_gate", failing)
+        output = tmp_path / "mesh.msh"
+        output.write_bytes(b"the previous mesh")
+
+        def build():
+            return build_mesh_with_info(
+                self._geometry(),
+                MeshDensity(throat_res_mm=6.0, mouth_res_mm=12.0),
+                output,
+                quality_gate=mode,
+            )
+
+        if mode == "strict":
+            with pytest.raises(MesherError, match="too thin on purpose"):
+                build()
+            assert verdicts == [True]
+            assert output.read_bytes() == b"the previous mesh"
+        else:
+            build()
+            assert True not in verdicts
+            assert output.read_bytes().startswith(b"$MeshFormat")
+        assert [path.name for path in tmp_path.iterdir()] == ["mesh.msh"]
+
+    def test_an_unknown_gate_mode_is_refused(self, tmp_path, monkeypatch):
+        import hornlab_mesher.mesher as mesher
+
+        def build(*_args):
+            raise AssertionError("a misspelled option must be refused before building")
+
+        monkeypatch.setattr(mesher, "_dispatch_builder", build)
         with pytest.raises(MesherError, match="quality_gate"):
             build_mesh_with_info(
                 self._geometry(),
@@ -271,3 +315,4 @@ class TestBuildIntegration:
                 tmp_path / "mesh.msh",
                 quality_gate="warn",
             )
+        assert not list(tmp_path.iterdir())

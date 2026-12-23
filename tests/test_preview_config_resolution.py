@@ -46,6 +46,20 @@ def _assert_same_preview(left, right):
         assert left.metadata[key] == right.metadata[key], key
 
 
+@pytest.fixture(scope="module")
+def coarse_preview():
+    """The coarse preview of an untouched config, built once and only read."""
+
+    built = {}
+
+    def preview(config):
+        if id(config) not in built:
+            built[id(config)] = build_preview_geometry(config, PreviewOptionsV1(lod="coarse"))
+        return built[id(config)]
+
+    return preview
+
+
 @pytest.mark.parametrize(
     "config",
     [ICW_FLAT_BAFFLE, FREEFORM_FREESTANDING, OSSE_FREESTANDING, ROSSE_ENCLOSURE],
@@ -55,11 +69,12 @@ def _assert_same_preview(left, right):
     "key,section",
     [("formula", "profile"), ("type", "profile"), ("formula", "parameters")],
 )
-def test_profile_formula_alias_previews_exactly_like_top_level(config, key, section):
-    options = PreviewOptionsV1(lod="coarse")
-    expected = build_preview_geometry(config, options)
+def test_profile_formula_alias_previews_exactly_like_top_level(
+    coarse_preview, config, key, section
+):
+    expected = coarse_preview(config)
     aliased = build_preview_geometry(
-        _formula_in_profile(config, key=key, section=section), options
+        _formula_in_profile(config, key=key, section=section), PreviewOptionsV1(lod="coarse")
     )
     _assert_same_preview(expected, aliased)
 
@@ -79,11 +94,11 @@ def test_freeform_preview_with_profile_formula_meets_its_normal_target():
 
 
 @pytest.mark.parametrize("spelling", ["r_osse", "rosse", "ROSSE", "r-osse"])
-def test_rosse_spellings_keep_the_rosse_reference(spelling):
+def test_rosse_spellings_keep_the_rosse_reference(coarse_preview, spelling):
     # Coarse is where R-OSSE builds its doubled reference outright, so a
     # spelling the preview failed to recognise shows up as half the rows.
     options = PreviewOptionsV1(lod="coarse")
-    expected = build_preview_geometry(ROSSE_ENCLOSURE, options)
+    expected = coarse_preview(ROSSE_ENCLOSURE)
     config = copy.deepcopy(ROSSE_ENCLOSURE)
     config["formula"] = spelling
     _assert_same_preview(expected, build_preview_geometry(config, options))
@@ -100,8 +115,15 @@ def _rounded_cap_preview(quadrants):
     return preview, by_role["source_cap"], by_role["horn.inner"]
 
 
+@pytest.fixture(scope="module")
+def full_rounded_cap():
+    return _rounded_cap_preview(1234)
+
+
 @pytest.mark.parametrize("quadrants", [1, 12, 14])
-def test_reduced_source_cap_is_centred_on_the_axis_like_the_full_model(quadrants):
+def test_reduced_source_cap_is_centred_on_the_axis_like_the_full_model(
+    full_rounded_cap, quadrants
+):
     """The solved build pins an open ring's cap centre to the axis.
 
     The preview took the mean of the (arc-shaped) throat ring instead: a
@@ -109,7 +131,7 @@ def test_reduced_source_cap_is_centred_on_the_axis_like_the_full_model(quadrants
     18.8 mm sphere, against 1.73 mm on 47.5 mm for the same horn in full.
     """
 
-    full, full_cap, _ = _rounded_cap_preview(1234)
+    full, full_cap, _ = full_rounded_cap
     reduced, cap, inner = _rounded_cap_preview(quadrants)
 
     pole = cap.positions[0]
