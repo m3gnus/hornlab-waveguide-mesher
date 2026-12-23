@@ -238,6 +238,32 @@ _DEVIATION_BARYCENTRIC = (
 )
 
 
+def _gaps_from_corners(
+    gmsh: Any, surface: int, points: np.ndarray, corner_tags: np.ndarray, corner_gaps: np.ndarray,
+) -> np.ndarray:
+    """Distance from each point to ``surface``, searched from a mesh corner near it.
+
+    ``corner_gaps`` is how far each point is from its corner, which lies on the
+    surface: the answer is never more than that.
+    """
+
+    tags, _, uv = gmsh.model.mesh.getNodes(2, surface, includeBoundary=True, returnParametricCoord=True)
+    uv = np.asarray(uv, dtype=float).reshape(-1, 2)
+    position = {int(tag): row for row, tag in enumerate(tags)}
+    parameters = uv[[position[int(tag)] for tag in corner_tags]]
+    gaps = corner_gaps.copy()
+    for _ in range(12):
+        flat = parameters.ravel().tolist()
+        offsets = points - np.asarray(gmsh.model.getValue(2, surface, flat), dtype=float).reshape(-1, 3)
+        distances = np.linalg.norm(offsets, axis=1)
+        gaps = np.fmin(gaps, distances)
+        # Columns are the surface's two tangents; at a pole one of them vanishes.
+        tangents = np.asarray(gmsh.model.getDerivative(2, surface, flat), dtype=float).reshape(-1, 2, 3)
+        step = np.einsum("nij,nj->ni", np.linalg.pinv(tangents.transpose(0, 2, 1), rcond=1e-9), offsets)
+        parameters = parameters + step
+    return gaps
+
+
 def measure_surface_deviation(
     gmsh: Any, *, triangle_budget: int = 0
 ) -> dict[str, Any]:
@@ -303,6 +329,17 @@ def measure_surface_deviation(
             gmsh.model.getClosestPoint(2, surface, points.ravel().tolist())[0], dtype=float
         ).reshape(-1, 3)
         gaps = np.linalg.norm(points - projected, axis=1)
+        # gmsh searches only the face's own parameter range. Where a sample at
+        # the rim projects just past it, the answer is another point entirely:
+        # on a ball cut above its equator, the far side. The facet's corners
+        # are on the surface, so a gap longer than the way to one is wrong.
+        to_corners = np.linalg.norm(points - np.tile(corners, (1, len(_DEVIATION_BARYCENTRIC), 1)), axis=2)
+        nearest = to_corners.argmin(axis=0)
+        bound = to_corners.min(axis=0)
+        wrong = np.flatnonzero(~(gaps <= bound * (1.0 + 1e-9)))
+        if len(wrong):
+            corner_tags = np.tile(chosen, (len(_DEVIATION_BARYCENTRIC), 1))[wrong, nearest[wrong]]
+            gaps[wrong] = _gaps_from_corners(gmsh, surface, points[wrong], corner_tags, bound[wrong])
         distances.append(gaps)
         # Remember the facet that produced this surface's worst sample, so the
         # report can say whether the peak was the sizing rule's doing or the
