@@ -47,13 +47,25 @@ def rolled_lip(turn):
     return "Torus", off
 
 
+def quarter_lips(turn):
+    """The rolled lip in four unconnected quarters, whose touching nodes the mesher welds."""
+
+    occ = gmsh.model.occ
+    for quarter in range(4):
+        arc = occ.addCircle(100, 0, 0, 12, angle1=0, angle2=1.5 * math.pi, zAxis=[0, -1, 0])
+        occ.rotate([(1, arc)], 0, 0, 0, 0, 0, 1, turn + quarter * math.pi / 2)
+        occ.revolve([(1, arc)], 0, 0, 0, 0, 0, 1, math.pi / 2)
+    return "Torus", lambda points: np.abs(12 - np.hypot(np.hypot(points[:, 0], points[:, 1]) - 100, points[:, 2]))
+
+
 @pytest.mark.parametrize("turn", [0.0, 0.7])
-@pytest.mark.parametrize("shape,size", [(cut_ball, 12), (rolled_lip, 6)])
+@pytest.mark.parametrize("shape,size", [(cut_ball, 12), (rolled_lip, 6), (quarter_lips, 8)])
 def test_every_sample_is_measured_to_the_near_side(model, shape, size, turn, monkeypatch):
     kind, off = shape(turn)
     model.occ.synchronize()
     gmsh.option.setNumber("Mesh.MeshSizeMax", size)
     model.mesh.generate(2)
+    model.mesh.removeDuplicateNodes()
     replaced = []
     search = tessellation._gaps_from_corners
 

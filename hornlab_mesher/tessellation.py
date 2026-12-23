@@ -239,18 +239,20 @@ _DEVIATION_BARYCENTRIC = (
 
 
 def _gaps_from_corners(
-    gmsh: Any, surface: int, points: np.ndarray, corner_tags: np.ndarray, corner_gaps: np.ndarray,
+    gmsh: Any, surface: int, points: np.ndarray, corners: np.ndarray, corner_gaps: np.ndarray,
 ) -> np.ndarray:
-    """Distance from each point to ``surface``, searched from a mesh corner near it.
+    """Distance from each point to ``surface``, searched from the mesh corner near it.
 
     ``corner_gaps`` is how far each point is from its corner, which lies on the
-    surface: the answer is never more than that.
+    surface: the answer is never more than that. The surface is taken past the
+    face's own edge, where the nearest point can lie.
     """
 
-    tags, _, uv = gmsh.model.mesh.getNodes(2, surface, includeBoundary=True, returnParametricCoord=True)
-    uv = np.asarray(uv, dtype=float).reshape(-1, 2)
-    position = {int(tag): row for row, tag in enumerate(tags)}
-    parameters = uv[[position[int(tag)] for tag in corner_tags]]
+    # From the corners' places, not their node tags: after nodes are welded a
+    # facet can use a node that belongs to another face.
+    parameters = np.asarray(
+        gmsh.model.getParametrization(2, surface, corners.ravel().tolist()), dtype=float
+    ).reshape(-1, 2)
     gaps = corner_gaps.copy()
     for _ in range(12):
         flat = parameters.ravel().tolist()
@@ -338,8 +340,8 @@ def measure_surface_deviation(
         bound = to_corners.min(axis=0)
         wrong = np.flatnonzero(~(gaps <= bound * (1.0 + 1e-9)))
         if len(wrong):
-            corner_tags = np.tile(chosen, (len(_DEVIATION_BARYCENTRIC), 1))[wrong, nearest[wrong]]
-            gaps[wrong] = _gaps_from_corners(gmsh, surface, points[wrong], corner_tags, bound[wrong])
+            starts = np.tile(corners, (1, len(_DEVIATION_BARYCENTRIC), 1))[nearest[wrong], wrong]
+            gaps[wrong] = _gaps_from_corners(gmsh, surface, points[wrong], starts, bound[wrong])
         distances.append(gaps)
         # Remember the facet that produced this surface's worst sample, so the
         # report can say whether the peak was the sizing rule's doing or the
