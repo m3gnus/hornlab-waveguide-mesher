@@ -1,4 +1,4 @@
-"""Refuse a mesh that misses part of its CAD surface.
+"""Mesh folds completely, and refuse a mesh that still misses its CAD surface.
 
 gmsh judges an edge by its straight length. Where a wall doubles back, an edge
 straight across the fold is short although the wall between its ends is long,
@@ -6,13 +6,16 @@ so gmsh keeps it. ``generate(2)`` then returns without an error, every triangle
 is there and the rim is complete, but the mesh cuts the fold off and the solver
 would radiate from a different horn. Open edges cannot show that.
 
-The limit is a gap wider than the triangles around it, not a resolution
-requirement, so a coarse mesh is never refused for being coarse.
+Neither step judges resolution. ``mesh_cut_folds`` adds points only where edges
+cut across a fold, and ``require_complete_surface_mesh`` refuses only a gap
+wider than the triangles around it, so a coarse mesh is never refused for being
+coarse.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -25,6 +28,17 @@ logger = logging.getLogger(__name__)
 # Distance from the surface to a triangle, in that triangle's longest edges.
 # Coarse chords across a tightly rolled lip reach 0.72.
 MAX_GAP_IN_EDGES = 1.0
+# A fold is cut when a gap exceeds half an edge and an edge on that face spans
+# more than this many times its own length of wall. Coarse but complete meshes
+# reach 2.05, also on lips that roll back by half a turn.
+CUT_GAP_IN_EDGES = 0.5
+CUT_DETOUR = 2.1
+# Guide points reach a little beyond the cut and stand half an edge apart. At
+# 0.6 some coarse folds stay cut; 0.4 adds triangles without closing more.
+_PIN_GAP_IN_EDGES = 0.25
+_PIN_SPACING_IN_EDGES = 0.5
+_PIN_LATTICE = 201
+_PIN_ROUNDS = 3
 _MIN_SAMPLES, _MAX_SAMPLES = 100, 4096
 
 
@@ -170,6 +184,136 @@ def measure_surface_coverage(gmsh: Any, *, limit: float = MAX_GAP_IN_EDGES) -> d
                 })
                 break
     return {"sample_count": sampled, "uncovered": uncovered}
+
+
+def _longest_detour(gmsh: Any, surface: int, pinned: dict[int, np.ndarray]) -> float:
+    """Largest ratio of wall length to straight length over a face's edges.
+
+    ``pinned`` holds the parameters of the guide points already on the face,
+    which gmsh does not report.
+    """
+
+    connectivity = np.asarray(gmsh.model.mesh.getElementsByType(2, surface)[1], dtype=np.int64).reshape(-1, 3)
+    tags, _, parameters = gmsh.model.mesh.getNodes(2, surface, True, True)
+    where = dict(zip((int(tag) for tag in tags), np.asarray(parameters, dtype=float).reshape(-1, 2)))
+    where.update((int(gmsh.model.mesh.getNodes(0, point)[0][0]), at) for point, at in pinned.items())
+    pairs = {tuple(sorted((int(a), int(b)))) for row in connectivity for a, b in zip(row, np.roll(row, 1))}
+    ends = np.array([(where[a], where[b]) for a, b in pairs if a in where and b in where]).reshape(-1, 2, 2)
+    low, high = (np.asarray(bound, dtype=float) for bound in gmsh.model.getParametrizationBounds(2, surface))
+    for axis in (0, 1):
+        # Where a face closes on itself, the ends of an edge beside the seam
+        # may carry parameters from opposite sides.
+        borders = np.repeat(np.linspace(low, high, 9)[None], 2, axis=0)
+        borders[0, :, axis], borders[1, :, axis] = low[axis], high[axis]
+        first, last = np.asarray(gmsh.model.getValue(2, surface, borders.ravel().tolist())).reshape(2, -1, 3)
+        if np.linalg.norm(first - last, axis=1).max() < 1e-3:
+            ends = ends[np.abs(ends[:, 0, axis] - ends[:, 1, axis]) <= 0.5 * (high - low)[axis]]
+    if not len(ends):
+        return 1.0
+    steps = np.linspace(0.0, 1.0, 17)[None, :, None]
+    line = ends[:, None, 0] * (1.0 - steps) + ends[:, None, 1] * steps
+    wall = np.asarray(gmsh.model.getValue(2, surface, line.ravel().tolist()), dtype=float).reshape(-1, 17, 3)
+    length = np.linalg.norm(np.diff(wall, axis=1), axis=2).sum(axis=1)
+    straight = np.linalg.norm(wall[:, 0] - wall[:, -1], axis=1)
+    return float((length[straight > 0.0] / straight[straight > 0.0]).max(initial=1.0))
+
+
+def _guide_points(gmsh: Any, surface: int, corners: np.ndarray) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Parameters and positions of points on the cut part of a face.
+
+    The triangles beside the cut set their spacing.
+    """
+
+    low, high = (np.asarray(bound, dtype=float) for bound in gmsh.model.getParametrizationBounds(2, surface))
+    fine = [np.linspace(low[axis], high[axis], _PIN_LATTICE) for axis in (0, 1)]
+
+    def evaluate(parameters: np.ndarray) -> np.ndarray:
+        values = gmsh.model.getValue(2, surface, parameters.ravel().tolist())
+        return np.asarray(values, dtype=float).reshape(-1, 3)
+
+    points = evaluate(np.stack(np.meshgrid(*fine, indexing="ij"), axis=-1))
+    cut = _gaps_in_edges(points, corners, CUT_GAP_IN_EDGES) > CUT_GAP_IN_EDGES
+    if not cut.any():
+        return []
+    # The mesh beside the cut already has the size the user asked for there.
+    beside = cKDTree(corners.mean(axis=1)).query(points[cut])[1]
+    spacing = _PIN_SPACING_IN_EDGES * float(np.median(_longest_edges(corners)[beside]))
+    inside = _inside_test(gmsh, surface)
+
+    def centres(steps: np.ndarray, values: np.ndarray) -> np.ndarray:
+        """Values at the centres of equal steps along the wall."""
+        along = np.concatenate([[0.0], np.cumsum(steps)])
+        count = max(1, int(np.ceil(along[-1] / spacing)))
+        return np.interp((np.arange(count) + 0.5) * along[-1] / count, along, values)
+
+    choices = []
+    for axis in (0, 1):
+        # Lines a step apart where they are farthest apart, each with its own
+        # number of points, so points do not crowd where the wall is narrow.
+        grid = np.moveaxis(points.reshape(_PIN_LATTICE, _PIN_LATTICE, 3), axis, 0)
+        between = np.linalg.norm(np.diff(grid, axis=0), axis=2).max(axis=1)
+        parameters = []
+        for line in centres(between, np.arange(_PIN_LATTICE, dtype=float)):
+            steps = np.linalg.norm(np.diff(grid[int(round(line))], axis=0), axis=1)
+            across = centres(steps, fine[1 - axis])
+            fixed = np.full(len(across), np.interp(line, np.arange(_PIN_LATTICE), fine[axis]))
+            parameters.append(np.column_stack([fixed, across] if axis == 0 else [across, fixed]))
+        parameters = np.concatenate(parameters)
+        candidates = evaluate(parameters)
+        wanted = np.flatnonzero(_gaps_in_edges(candidates, corners, _PIN_GAP_IN_EDGES) > _PIN_GAP_IN_EDGES)
+        choices.append([(parameters[index], candidates[index]) for index in wanted if inside(parameters[index])])
+    return min(choices, key=len)
+
+
+def remove_flat_leftovers(gmsh: Any) -> None:
+    """Drop triangles that merging duplicate nodes made flat.
+
+    gmsh can add its own node on top of a guide point. Merging the two folds
+    a triangle onto its neighbour, or collapses one to a line. Neither encloses
+    anything, and the triangles around them already meet.
+    """
+
+    for _, surface in gmsh.model.getEntities(2):
+        elements, connectivity = gmsh.model.mesh.getElementsByType(2, surface)
+        if not len(elements):
+            continue
+        corners = np.sort(np.asarray(connectivity, dtype=np.int64).reshape(-1, 3), axis=1)
+        _, group, count = np.unique(corners, axis=0, return_inverse=True, return_counts=True)
+        flat = (count[group.ravel()] == 2) | (corners[:, :-1] == corners[:, 1:]).any(axis=1)
+        if flat.any():
+            gmsh.model.mesh.removeElements(2, surface, np.asarray(elements)[flat].tolist())
+
+
+def mesh_cut_folds(gmsh: Any, generate: Callable[[], None]) -> int:
+    """Mesh again with guide points on folds the mesh cut off.
+
+    Returns how many points that took. A mesh without a cut fold is left
+    exactly as it is.
+    """
+
+    pinned: dict[int, dict[int, np.ndarray]] = {}
+    # Closing a slight cut can open one beside it, so look again.
+    for _ in range(_PIN_ROUNDS):
+        try:
+            cut = [entry["surface"] for entry in measure_surface_coverage(gmsh, limit=CUT_GAP_IN_EDGES)["uncovered"]]
+            faces = _triangles_by_surface(gmsh) if cut else {}
+            found = [(surface, _guide_points(gmsh, surface, faces[surface])) for surface in cut
+                     if len(faces[surface])
+                     and _longest_detour(gmsh, surface, pinned.get(surface, {})) > CUT_DETOUR]
+        except Exception as exc:  # noqa: BLE001 - the finished mesh is still judged
+            logger.warning("[hornlab-mesher] cut folds could not be looked for: %s: %s", type(exc).__name__, exc)
+            break
+        found = [(surface, points) for surface, points in found if len(points)]
+        if not found:
+            break
+        gmsh.model.mesh.clear()
+        for surface, points in found:
+            pinned.setdefault(surface, {}).update((gmsh.model.occ.addPoint(*point), at) for at, point in points)
+        gmsh.model.occ.synchronize()
+        for surface, tags in pinned.items():
+            gmsh.model.mesh.embed(0, list(tags), 2, surface)
+        generate()
+    return sum(len(tags) for tags in pinned.values())
 
 
 def require_complete_surface_mesh(gmsh: Any) -> dict[str, Any]:

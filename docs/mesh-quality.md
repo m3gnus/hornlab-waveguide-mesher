@@ -216,22 +216,33 @@ configuration. That is worth reconciling against the branch's own reported
 1,630 → 2,644 triangle change on what appears to be the same stock R-OSSE, but it
 is noted rather than chased here.
 
-## Incomplete surface meshes are refused
+## Folded walls are meshed completely or refused
 
 gmsh (4.15.2 and 5.0.0) judges an edge by its straight length. Where a wall
 doubles back, for example in the corners of an R-OSSE rectangle in ATH's shape
 or at an R-OSSE mouth with `tmax` above 1, an edge straight across the fold
 looks short enough, so `generate(2)` returns without an error and with the fold
 cut off. No triangle is missing and the rim is complete, so open edges show
-nothing. Every build therefore samples each CAD face and refuses the mesh when
-a point is farther from that face's triangles than the longest edge of any
-triangle near it (`surface_coverage.py`). The refusal is a `UserRefusal`, and
-it does not trigger the approximating-fit retry.
+nothing. Every build therefore samples each CAD face (`surface_coverage.py`).
 
-The limit is not a resolution requirement. Coarse chords across a tightly
-rolled lip stand up to 0.72 edges off the wall and pass. The clear faults
-measure 1.3 edges and more. Between the two, the check cannot tell a cut fold
-from a coarse mesh and lets the mesh through.
+A face has a cut fold when a point is farther from its triangles than half the
+longest edge of any triangle near it, and one of its edges spans more than 2.1
+times its own length of wall. The mesher then embeds guide points on the
+missing part, half as far apart as the edges beside it, and meshes again. It
+looks at most three times, because closing a slight cut can open one beside it.
+The user's mesh sizes and all other faces stay as they were, and
+`surface_guide_points` in the build metadata reports the number of points. A
+mesh without a cut fold is not touched. `max_triangles` applies to the final
+mesh.
+
+The finished mesh is refused when a point is still farther than one whole edge
+away. The refusal is a `UserRefusal`, and it does not trigger the
+approximating-fit retry.
+
+Neither limit is a resolution requirement. Coarse chords across a tightly
+rolled lip stand up to 0.72 edges off the wall and span up to 2.05 times their
+length; those meshes pass unchanged. Folds at the edge of these limits can
+therefore stay cut without a refusal.
 
 ## Surface deviation control and reports
 

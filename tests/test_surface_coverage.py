@@ -25,26 +25,25 @@ FOLDED = {
     'morph': {'morphTarget': 1, 'morphWidth': 320, 'morphHeight': 320, 'morphCorner': 20, 'morphFixed': 0.2,
               '_morphKeepsSlot': False},
 }
-# Builds one config and prints the verdict. "report" lets an incomplete mesh
-# through, as every build did before the check.
+# Builds one config and prints the verdict with its number of guide points.
+# "plain" leaves the guide points out and lets an incomplete mesh through, as
+# every build did before.
 CHILD = '''
 import json, sys
 from hornlab_mesher import surface_coverage
 from hornlab_mesher.config_builder import build_from_config
-from hornlab_mesher.errors import UserRefusal
-config, output, enforce = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3] == "enforce"
-measure, found = surface_coverage.measure_surface_coverage, []
-def record(gmsh, **options):
-    report = measure(gmsh, **options)
-    found.append(len(report["uncovered"]))
-    return report if enforce else {**report, "uncovered": []}
-surface_coverage.measure_surface_coverage = record
+from hornlab_mesher.errors import ConfigError
+from hornlab_mesher.mesher import MesherError
+config, output, plain = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3] == "plain"
+if plain:
+    surface_coverage.mesh_cut_folds = lambda gmsh, generate: 0
+    surface_coverage.require_complete_surface_mesh = lambda gmsh: {}
 try:
-    build_from_config(config, output)
-    verdict = "built"
-except UserRefusal as exc:
-    verdict = "refused: " + str(exc)
-print("VERDICT", json.dumps([verdict, found]))
+    result = build_from_config(config, output)
+    verdict = ["built", result.metadata.get("surface_guide_points", 0), result.n_triangles]
+except (ConfigError, MesherError) as exc:
+    verdict = [str(exc), 0, 0]
+print("VERDICT", json.dumps(verdict))
 '''
 SECONDS = 120
 
@@ -53,12 +52,12 @@ def _folded(**changes):
     return {**FOLDED, **{key: {**FOLDED[key], **value} for key, value in changes.items()}}
 
 
-def _build_in_child(config, output, *, enforce=True):
+def _build_in_child(config, output, *, plain=False):
     """Meshing a folded face may not finish everywhere, so it gets a time limit."""
 
     try:
         done = subprocess.run(
-            [sys.executable, '-c', CHILD, json.dumps(config), str(output), 'enforce' if enforce else 'report'],
+            [sys.executable, '-c', CHILD, json.dumps(config), str(output), 'plain' if plain else 'guided'],
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=SECONDS,
             cwd=Path(surface_coverage.__file__).parents[1],
         )
@@ -89,34 +88,82 @@ def _independent_worst_gap(path, config):
     return float(cKDTree(cloud).query(wall)[0].max())
 
 
-def test_folded_horn_is_complete_or_refused(tmp_path):
-    output = tmp_path / 'folded.msh'
-    verdict, _ = _build_in_child(FOLDED, output)
-    if verdict == 'built':
-        assert _independent_worst_gap(output, FOLDED) < 5.0
-    else:
-        assert 'partly missing' in verdict
-        assert not output.exists()
+FOLDS = {
+    'const': {},
+    'coarse': {'mesh': {'throatResolution': 12, 'mouthResolution': 28, 'rearResolution': 40}},
+    'corner60': {'morph': {'morphCorner': 60}},
+    'wide': {'morph': {'morphWidth': 400}},
+    'small': {'morph': {'morphWidth': 300, 'morphHeight': 240}},
+}
 
 
-def test_the_independent_measure_sees_what_the_check_refuses(tmp_path):
-    # Without the check the same build writes the incomplete mesh.
-    output = tmp_path / 'unchecked.msh'
-    verdict, found = _build_in_child(FOLDED, output, enforce=False)
-    assert verdict == 'built'
-    if not any(found):
-        pytest.skip('this gmsh meshes the folded horn completely')
-    assert _independent_worst_gap(output, FOLDED) > 10.0
+@pytest.mark.parametrize('name', FOLDS)
+def test_folded_horns_are_meshed_completely(tmp_path, name):
+    config = _folded(**FOLDS[name])
+    plain, guided = tmp_path / 'plain.msh', tmp_path / 'guided.msh'
+    assert _build_in_child(config, plain, plain=True)[0] == 'built'
+    verdict, points, _ = _build_in_child(config, guided)
+    assert verdict == 'built' and points > 0
+    before, after = _independent_worst_gap(plain, config), _independent_worst_gap(guided, config)
+    # Measured on gmsh 4.15.2: 11 to 31 mm before, 3 to 7 mm after.
+    assert before > 10.0 and after < 0.5 * before
 
 
-def test_mildly_folded_horn_still_builds(tmp_path):
-    # The wall doubles back by only 0.4 mm. No strongly folded horn is known
-    # that gmsh meshes completely.
+CURLS = {
+    # One long edge crosses more than half of the face.
+    'long-edge': ({'tmax': 1.31, 'R': 124, 'a': 61, 'r': 0.46, 'b': 0.3}, 1, 6),
+    # Closing the first slight cut opens a wider one beside it.
+    'second-look': ({'tmax': 1.54}, 14, 3),
+}
+
+
+@pytest.mark.parametrize('name', CURLS)
+def test_curled_mouths_do_not_stay_cut(tmp_path, monkeypatch, name):
+    import gmsh
+
+    profile, quadrants, wall = CURLS[name]
+    gaps = []
+    measure = surface_coverage.measure_surface_coverage
+
+    def record(gmsh, **options):
+        gaps.append(max((entry['gap_mm'] for entry in measure(gmsh, limit=0.4)['uncovered']), default=0.0))
+        return measure(gmsh, **options)
+
+    monkeypatch.setattr(surface_coverage, 'measure_surface_coverage', record)
+    config = {'formula': 'R-OSSE', 'mode': 'freestanding', 'profile': profile,
+              'mesh': {'quadrants': quadrants, 'wallThickness': wall, 'throatResolution': 5,
+                       'mouthResolution': 12, 'rearResolution': 25}}
+    result = build_from_config(config, tmp_path / 'curl.msh')
+    assert result.metadata['surface_guide_points'] > 0
+    assert gaps[0] > 10.0 and gaps[-1] == 0.0
+    assert not gmsh.isInitialized()
+
+
+def test_a_mesh_without_a_cut_fold_is_untouched(tmp_path):
+    # The wall doubles back by only 0.4 mm here.
     config = _folded(morph={'morphWidth': 304, 'morphHeight': 304, 'morphCorner': 140})
-    output = tmp_path / 'mild.msh'
-    verdict, found = _build_in_child(config, output)
-    assert (verdict, found) == ('built', [0])
-    assert _independent_worst_gap(output, config) < 5.0
+    plain, guided = tmp_path / 'plain.msh', tmp_path / 'guided.msh'
+    assert _build_in_child(config, plain, plain=True)[0] == 'built'
+    assert _build_in_child(config, guided)[:2] == ['built', 0]
+    assert plain.read_bytes() == guided.read_bytes()
+
+
+def test_the_triangle_limit_holds_for_the_completed_mesh(tmp_path):
+    output = tmp_path / 'limited.msh'
+    # A quarter model gets a quarter of the limit. The cut mesh stays below it.
+    verdict, _, _ = _build_in_child(_folded(mesh={'max_triangles': 3600}), output)
+    assert 'exceeding the effective limit 900' in verdict and 'doubles back' in verdict
+    assert not output.exists()
+
+
+def test_a_fold_that_stays_cut_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(surface_coverage, 'mesh_cut_folds', lambda gmsh, generate: 0)
+    output = tmp_path / 'cut.msh'
+    curl = {'formula': 'R-OSSE', 'mode': 'freestanding', 'profile': {'tmax': 1.3},
+            'mesh': {'quadrants': 1, 'wallThickness': 6}}
+    with pytest.raises(UserRefusal, match='partly missing'):
+        build_from_config(curl, output)
+    assert not output.exists()
 
 
 PLAIN = {'formula': 'R-OSSE', 'mode': 'bare', 'mesh': {'quadrants': 1}}

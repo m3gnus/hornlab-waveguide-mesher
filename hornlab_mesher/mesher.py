@@ -236,6 +236,17 @@ def build_mesh(
     )[0]
 
 
+def _generate(fewest_curve_points: int) -> None:
+    import gmsh
+
+    previous = gmsh.option.getNumber("Mesh.MinimumCurvePoints")
+    try:
+        gmsh.option.setNumber("Mesh.MinimumCurvePoints", max(previous, fewest_curve_points))
+        gmsh.model.mesh.generate(2)
+    finally:
+        gmsh.option.setNumber("Mesh.MinimumCurvePoints", previous)
+
+
 def build_mesh_with_info(
     geometry: HornGeometry,
     density: MeshDensity | str | Path | None = None,
@@ -420,21 +431,18 @@ def build_mesh_with_info(
             # sampled with only three curve points. Gmsh then produces an
             # nonmanifold edge on small bare horns. Keep at least five
             # samples on these curves, independent of the model's units.
-            if (
+            fewest_curve_points = 5 if (
                 isinstance(acoustic_geometry, PointGridHornGeometry)
                 and acoustic_geometry.surface_fit == "interpolate"
-            ):
-                previous_curve_points = gmsh.option.getNumber("Mesh.MinimumCurvePoints")
-                try:
-                    gmsh.option.setNumber(
-                        "Mesh.MinimumCurvePoints", max(previous_curve_points, 5)
-                    )
-                    gmsh.model.mesh.generate(2)
-                finally:
-                    gmsh.option.setNumber("Mesh.MinimumCurvePoints", previous_curve_points)
-            else:
-                gmsh.model.mesh.generate(2)
+            ) else 0
+            _generate(fewest_curve_points)
+            from .surface_coverage import mesh_cut_folds, remove_flat_leftovers, require_complete_surface_mesh
+            guide_points = mesh_cut_folds(gmsh, lambda: _generate(fewest_curve_points))
+            if guide_points:
+                built.metadata["surface_guide_points"] = guide_points
             gmsh.model.mesh.removeDuplicateNodes()
+            if guide_points:
+                remove_flat_leftovers(gmsh)
             if getattr(acoustic_geometry, "freeform_wall", None) is not None:
                 from .corner_wall import measure_corner_mesh
                 measure_corner_mesh(acoustic_geometry, built)
@@ -458,7 +466,6 @@ def build_mesh_with_info(
             # but an output write must never retry with different geometry.
             fitting = False
             # A refusal here is final: another surface fit would change the wall.
-            from .surface_coverage import require_complete_surface_mesh
             built.metadata["surface_coverage"] = require_complete_surface_mesh(gmsh)
             from .tessellation import observe_surface_deviation
             if controls is not None:
@@ -554,6 +561,8 @@ def build_mesh_with_info(
                         "increase the relevant mm resolution, raise "
                         "max_triangles, or set allow_large_mesh=true explicitly"
                     )
+                if guide_points:
+                    advice += ". The wall doubles back, and meshing that fold completely took extra triangles"
                 raise TriangleBudgetExceeded(
                     f"generated mesh contains {info.n_triangles:,} triangles, exceeding "
                     f"the effective limit {limit:,}; {advice}"
