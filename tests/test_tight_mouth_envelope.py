@@ -147,9 +147,9 @@ def test_curled_rosse_preview_and_solve_agree(profile, tmp_path, caplog):
     try:
         result = build_from_config(config, tmp_path / 'curl.msh')
     except UserRefusal as exc:
-        # gmsh leaves 4 to 29% of the affected faces unmeshed on the
-        # tighter curls. That mesh used to be written; now it must be refused.
-        assert 'regions without triangles' in str(exc) and profile['tmax'] > 1.1
+        # gmsh cuts off part of the tighter curls. That mesh used to be
+        # written; now it must be refused.
+        assert 'partly missing' in str(exc) and profile['tmax'] > 1.2
         return
     assert not result.metadata.get('outerOffsetFold')
     _assert_closed_valid_mesh(result, require_positive_volume=True)

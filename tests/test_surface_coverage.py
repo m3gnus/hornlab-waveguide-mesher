@@ -95,7 +95,7 @@ def test_folded_horn_is_complete_or_refused(tmp_path):
     if verdict == 'built':
         assert _independent_worst_gap(output, FOLDED) < 5.0
     else:
-        assert 'regions without triangles' in verdict
+        assert 'partly missing' in verdict
         assert not output.exists()
 
 
@@ -120,6 +120,7 @@ def test_mildly_folded_horn_still_builds(tmp_path):
 
 
 PLAIN = {'formula': 'R-OSSE', 'mode': 'bare', 'mesh': {'quadrants': 1}}
+ATH_FIXTURES = Path(__file__).parent / 'fixtures' / 'ath_import' / 'ath-v2026-09a'
 
 
 @pytest.mark.parametrize('sizes', [(6, 14), (30, 80), (100, 300), (300, 300)])
@@ -127,6 +128,14 @@ def test_coarse_but_complete_meshes_pass(tmp_path, sizes):
     config = {**PLAIN, 'mesh': {**PLAIN['mesh'], 'throatResolution': sizes[0], 'mouthResolution': sizes[1]}}
     result = build_from_config(config, tmp_path / 'plain.msh')
     assert result.metadata['surface_coverage']['sample_count'] > 0
+
+
+@pytest.mark.parametrize('radius', [45, 54.3, 65, 100])
+def test_coarse_chords_across_a_tight_lip_pass(tmp_path, radius):
+    # At the default sizes these chords stand up to 0.61 edges off the wall.
+    config = {'formula': 'R-OSSE', 'mode': 'bare', 'mesh': {'quadrants': 12},
+              'profile': {'R': radius, 'a': 27, 'r': 0.17, 'b': 0.51, 'r0': 9}}
+    assert build_from_config(config, tmp_path / 'lip.msh').n_triangles > 0
 
 
 def _remove_triangles(monkeypatch, select):
@@ -158,23 +167,56 @@ def test_removed_triangles_are_refused_with_advice(tmp_path, monkeypatch):
 
     _remove_triangles(monkeypatch, patch)
     output = tmp_path / 'hole.msh'
-    with pytest.raises(UserRefusal, match='regions without triangles') as refusal:
+    with pytest.raises(UserRefusal, match='partly missing') as refusal:
         build_from_config({**PLAIN, 'mesh': {'quadrants': 1, 'mouthResolution': 14}}, output)
-    assert 'without triangles' in refusal.value.user_message and refusal.value.next_step
+    assert 'cuts off part' in refusal.value.user_message and refusal.value.next_step
     assert not output.exists()
 
 
 def test_a_whole_missing_face_is_refused(tmp_path, monkeypatch):
     # The throat cap has fewest triangles; dropping all of them must show.
     _remove_triangles(monkeypatch, lambda corners: np.full(len(corners), len(corners) < 60))
-    with pytest.raises(UserRefusal, match='regions without triangles'):
+    with pytest.raises(UserRefusal, match='partly missing'):
         build_from_config({**PLAIN, 'mesh': {'quadrants': 1, 'mouthResolution': 10}}, tmp_path / 'open.msh')
 
 
-def test_a_failed_measurement_never_fails_the_build(tmp_path, monkeypatch):
+def test_the_opposite_wall_does_not_vouch_for_a_missing_one(tmp_path, monkeypatch):
+    import gmsh
+
+    seen = []
+
+    def bore(corners):
+        # The inner wall has the most triangles that reach the throat radius.
+        near = np.hypot(corners[..., 0], corners[..., 1]).min(initial=1e9) < 13.5
+        first = near and len(corners) > 100 and not seen
+        if first:
+            seen.append(len(corners))
+        return np.full(len(corners), first)
+
+    _remove_triangles(monkeypatch, bore)
+    config = {'formula': 'OSSE', 'mode': 'freestanding', 'mesh': {'quadrants': 1},
+              'profile': {'L_mm': 120, 'r0_mm': 12.7, 'a_deg': 50, 'a0_deg': 15.5}}
+    with pytest.raises(UserRefusal, match='partly missing'):
+        build_from_config(config, tmp_path / 'nobore.msh')
+    assert seen and not gmsh.isInitialized()
+
+
+def test_gmsh_patches_of_ath_imports_are_checked(tmp_path, monkeypatch):
+    from hornlab_mesher.config_parser import parse_text_config
+
+    config = parse_text_config((ATH_FIXTURES / 'coreabec.cfg').read_text(encoding='utf-8'))
+    config['mesh']['quadrants'] = '1'
+    build_from_config(config, tmp_path / 'whole.msh')
+    _remove_triangles(monkeypatch, lambda corners: np.arange(len(corners)) > (60 if len(corners) > 200 else 1e9))
+    with pytest.raises(UserRefusal, match='partly missing'):
+        build_from_config(config, tmp_path / 'hole.msh')
+
+
+def test_a_failed_measurement_warns_and_never_fails_the_build(tmp_path, monkeypatch, caplog):
     def broken(*args, **options):
         raise RuntimeError('no samples')
 
     monkeypatch.setattr(surface_coverage, 'measure_surface_coverage', broken)
     result = build_from_config(PLAIN, tmp_path / 'plain.msh')
     assert result.metadata['surface_coverage'] == {'available': False, 'failure': 'RuntimeError'}
+    assert 'completeness could not be checked' in caplog.text

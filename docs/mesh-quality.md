@@ -218,21 +218,20 @@ is noted rather than chased here.
 
 ## Incomplete surface meshes are refused
 
-gmsh (4.15.2 and 5.0.0) can return from `generate(2)` without an error after
-meshing a strongly folded face only in part, for example the corners of an
-R-OSSE rectangle in ATH's shape, or an R-OSSE mouth with `tmax` above 1. The
-rim is still meshed completely, so open edges show nothing. Every build
-therefore samples each CAD face and refuses the mesh when a point is farther
-from that face's triangles than half the longest edge of every triangle near
-it (`surface_coverage.py`). The refusal is a `UserRefusal`, and it does not
-trigger the approximating-fit retry.
+gmsh (4.15.2 and 5.0.0) judges an edge by its straight length. Where a wall
+doubles back, for example in the corners of an R-OSSE rectangle in ATH's shape
+or at an R-OSSE mouth with `tmax` above 1, an edge straight across the fold
+looks short enough, so `generate(2)` returns without an error and with the fold
+cut off. No triangle is missing and the rim is complete, so open edges show
+nothing. Every build therefore samples each CAD face and refuses the mesh when
+a point is farther from that face's triangles than the longest edge of any
+triangle near it (`surface_coverage.py`). The refusal is a `UserRefusal`, and
+it does not trigger the approximating-fit retry.
 
-The limit is relative to the triangles, not a resolution requirement. Over the
-test suite and deliberately crude meshes down to 23 triangles, complete meshes
-reach 0.41 edges and incomplete ones start at 0.72. An area comparison cannot
-separate the two: a complete four-triangle throat cap has 64% of its CAD area,
-while a horn missing a corner can have 94%. The converse limit is that a fold
-narrower than about one triangle can still be bridged without a refusal.
+The limit is not a resolution requirement. Coarse chords across a tightly
+rolled lip stand up to 0.72 edges off the wall and pass. The clear faults
+measure 1.3 edges and more. Between the two, the check cannot tell a cut fold
+from a coarse mesh and lets the mesh through.
 
 ## Surface deviation control and reports
 
