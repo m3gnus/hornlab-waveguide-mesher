@@ -1,6 +1,7 @@
 # ATH import transforms and extension sampling
 
-These additions belong to the `ath-2026-09a-v3` import contract. Native
+These additions belong to the `ath-2026-09a-v3` import contract, which
+`ath-2026-09a-v4` inherits. Native
 authoring and saved v1/v2 imports retain their preceding interpretation. The
 captured reference is ATH V2026-09a; this is a bounded geometry comparison,
 not a claim of complete ATH support or identical triangulation.

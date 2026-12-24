@@ -1,17 +1,20 @@
 """ATH V2026-09a import witnesses and native authoring boundaries."""
 from pathlib import Path
 import json
+import re
 
 import meshio
 import numpy as np
 import pytest
 
 from hornlab_mesher.config_parser import ConfigError, parse_text_config
+from hornlab_mesher.errors import UserRefusal
 from hornlab_mesher.config_builder import build_geometry_params, resolve_geometry, build_from_config
 from hornlab_mesher.profile_sampling import build_point_grid_arrays
 from hornlab_mesher.profile_formulas import calculate_osse, calculate_osse_curve
 from hornlab_mesher.preview import build_preview_geometry, PreviewOptionsV1
-from hornlab_mesher.text_import import TEXT_IMPORT_VERSION_KEY, TEXT_IMPORT_V1, TEXT_IMPORT_VERSION
+from hornlab_mesher.text_import import (TEXT_IMPORT_VERSION_KEY, TEXT_IMPORT_V1, TEXT_IMPORT_V2,
+                                        TEXT_IMPORT_V3, TEXT_IMPORT_VERSION)
 
 FIXTURES = Path(__file__).parent / 'fixtures/ath_import/ath-v2026-09a'
 GRID_CASES = ['m3_rosse_nomorph', 'm4_enc', 'm5_osse_omit_a_s', 'm5_rosse_omit_all',
@@ -91,12 +94,83 @@ def _assert_wg_morph_on_target(grid):
     assert np.all(radius.max(axis=1) <= radius[:, -1] + 1e-9)
 
 
+def test_rosse_morph_with_slightly_varying_depth_matches_ath():
+    np.testing.assert_allclose(_grid(config('rm_var_small')), reference('rm_var_small'), rtol=0, atol=2e-4)
+
+
+def _varying(extra='', **terms):
+    text = (FIXTURES / 'rm_var_small.cfg').read_text().replace('R = 150 - 2*cos(p)^2', 'R = 150')
+    for key, value in terms.items():
+        text, count = re.subn(rf'(?m)^{key} = .*$', lambda _: f'{key} = {value}', text)
+        assert count == 1, key
+    return text + extra
+
+
+# The last variation ATH V2026-09a still morphed and the first it refused
+# ("attempt to stretch a variable-length profile!"), found by bisection.
+@pytest.mark.parametrize('term,shape,morphs,refuses', [
+    ('R', '150 - {}*cos(p)^2', 2.10371, 2.10379),
+    ('R', '150 - {}*sin(p)^2', 2.10371, 2.10379),
+    ('a', '50 - {}*cos(p)^2', 0.08096, 0.08102),
+    ('R', '100 - {}*cos(p)^2', 2.43048, 2.43056),
+])
+def test_rosse_rectangle_morph_limit_is_aths(term, shape, morphs, refuses):
+    assert _grid(parse_text_config(_varying(**{term: shape.format(morphs)}))).size
+    with pytest.raises(ConfigError, match='same whole millimetre'):
+        parse_text_config(_varying(**{term: shape.format(refuses)}))
+
+
+def test_rosse_rectangle_ath_builds_unmorphed_is_refused():
+    with pytest.raises(ConfigError, match='from about 50 to 98 mm.*ATH builds no rectangle'):
+        config('rm_var_large')
+
+
+@pytest.mark.parametrize('extra,terms,name', [
+    ('Rot = 3\n', {}, 'Rot'), ('Throat.Ext.Length = 8\n', {}, 'Throat.Ext.Length'),
+    ('Slot.Length = 4\n', {}, 'Slot.Length'), ('', {'m': '0.85 + 0.0001*sin(p)^2'}, 'm'),
+    ('', {'q': '3.4\ntmax = 0.95'}, 'tmax'), ('', {'Morph.CornerRadius': 0}, 'Morph.CornerRadius = 0')])
+def test_rosse_rectangle_with_varying_depth_refuses_unproven_settings(extra, terms, name):
+    with pytest.raises(UserRefusal, match='match with ATH has not been shown together with ') as refused:
+        parse_text_config(_varying(extra, R='150 - 2*cos(p)^2', **terms))
+    assert f'together with “{name}”.' in refused.value.user_message
+    if name != 'm':
+        parse_text_config(_varying(extra, **terms))  # constant depth is unaffected
+
+
+def test_rosse_rectangle_with_an_ambiguous_morph_start_is_refused():
+    # ATH starts this morph on different rows around the mouth (5.19 mm apart).
+    text = _varying('Morph.Rate = 2\n', R=197.1473, r0=8.3248, a0=14.0979, a=58.318, k=1.5578,
+                    r='0.2737 - 0.000882*sin(p)^2', b=0.3416, m=0.9287, q=3.1588)
+    text = text.replace('TargetWidth = 320', 'TargetWidth = 444').replace('TargetHeight = 320', 'TargetHeight = 452')
+    with pytest.raises(ConfigError, match='start of the morph falls between two mesh rows'):
+        parse_text_config(text)
+
+
+def test_no_shrink_target_on_another_angle_grid_is_refused():
+    # WG rounds 24 azimuths to 28, so the enlarged target is not ATH's.
+    small = dict(R='150 - 2*cos(p)^2')
+    text = _varying(**small).replace('TargetWidth = 320', 'TargetWidth = 240')
+    assert _grid(parse_text_config(text)).size
+    text = text.replace('Mesh.AngularSegments = 32', 'Mesh.AngularSegments = 24')
+    with pytest.raises(ConfigError, match='smaller than the horn'):
+        parse_text_config(text)
+    assert _grid(parse_text_config(text.replace('Morph.TargetShape', 'Morph.AllowShrinkage = 1\nMorph.TargetShape'))).size
+
+
+def test_varying_depth_refusal_survives_a_dictionary_edit():
+    # A panel edit reaches the grid without a text import.
+    cfg = config('rm_var_small')
+    cfg['profile']['R'] = '150 - 20*cos(p)^2'
+    with pytest.raises(ConfigError, match='same whole millimetre'):
+        _grid(cfg)
+
+
+@pytest.mark.parametrize('version', [TEXT_IMPORT_V2, TEXT_IMPORT_V3])
 @pytest.mark.parametrize('name', ['rm_var_small', 'rm_var_large'])
-def test_rosse_morph_with_varying_depth_uses_wg_morph(name):
-    # ATH morphs rm_var_small per meridian and builds rm_var_large unmorphed
-    # ("attempt to stretch a variable-length profile!"), at a tolerance the
-    # probes did not pin. WG uses its own morph for any varying depth.
-    grid = _grid(config(name))
+def test_saved_rosse_morph_with_varying_depth_keeps_wg_morph(name, version):
+    # Saved V2/V3 designs keep WG's own morph for any varying depth.
+    stamp = f'; Waveguide Generator geometry-interpretation: {version}\n'
+    grid = _grid(parse_text_config(stamp + (FIXTURES / f'{name}.cfg').read_text()))
     _assert_wg_morph_on_target(grid)
     if name == 'rm_var_small':
         ath = reference(name)
@@ -382,7 +456,7 @@ V1_CASES = ['m4_enc', 'm5_osse_omit_a_s', 'm5_rosse_omit_all', 'm6_var_wall',
 
 
 # Written out: these are the versions already stored in saved designs.
-SAVED_V2_V3 = ['ath-2026-09a-v2', 'ath-2026-09a-v3']
+SAVED_V2_V3 = ['ath-2026-09a-v2', 'ath-2026-09a-v3', 'ath-2026-09a-v4']
 
 
 def saved_config(name, version=TEXT_IMPORT_V1):

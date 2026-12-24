@@ -1,8 +1,8 @@
 # Text import geometry
 
 `parse_text_config` retains the versioned `_textImportVersion` field. Its
-current value is `ath-2026-09a-v3`. The saved `ath-2026-09a-v2` value remains
-recognized and unchanged. JSON round trips and callers that copy the
+current value is `ath-2026-09a-v4`. The saved `ath-2026-09a-v2` and
+`ath-2026-09a-v3` values remain recognized and unchanged. JSON round trips and callers that copy the
 parsed config must preserve it: geometry normalization retains it in the
 profile parameter dictionary. An unknown version is refused rather than
 reinterpreted. The geometry stamp identifies this import contract; the ATH
@@ -15,15 +15,17 @@ contract and its bounded refusals.
 
 V3 alone selects the new R-OSSE station map, independently counted unrotated
 OSSE extension rows, axial override, R-OSSE rotation and transformed source
-curvature. An explicit v2 stamp never upgrades itself, and keeps exact v2
-values and arithmetic. Fresh unstamped external inputs are new imports and
-select v3; they are distinct from rebuilding a saved stamped design. An owner
-must deliberately choose v3 before an existing design changes geometry.
+curvature; v4 inherits them. V4 alone lets an R-OSSE Rectangle whose depth
+varies around the mouth take ATH's morph (see the table below). An explicit v2
+or v3 stamp never upgrades itself, and keeps its exact values and arithmetic.
+Fresh unstamped external inputs are new imports and select v4; they are distinct
+from rebuilding a saved stamped design. An owner must deliberately choose a
+newer stamp before an existing design changes geometry.
 
 The direct CFG/CLI reader honors saved application comment stamps before
 discarding comments: `; Waveguide Generator geometry-interpretation: native-v1`
-selects native interpretation; `ath-2026-08c-v1`, `ath-2026-09a-v2` and
-`ath-2026-09a-v3` select their respective imported geometry contracts.
+selects native interpretation; `ath-2026-08c-v1`, `ath-2026-09a-v2`,
+`ath-2026-09a-v3` and `ath-2026-09a-v4` select their respective imported geometry contracts.
 Unknown or conflicting stamps are refused. Unstamped external CFGs select the
 import contract; historical `; Parameter config` or `; MWG config` headers
 select native interpretation, consistently with the application reader. An
@@ -110,7 +112,7 @@ sampler reproduces the four affected archive parity cases.
 | `Scale.Z` | V3 only: positive finite constant or constant expression overrides global `Scale` on z. V2 retains its unit-scale no-op and active-scale refusal. | Retains its previous refusal. |
 | Default R-OSSE axial map | V3 only: quantized cubic with controls (.26,.15), (.46,.49), verified at 9/10/12/20/30/37 intervals. V2 retains its table/interpolation. | Retains the historical table/interpolation. |
 | OSSE-block `r0` expression | Refused by name; ATH reads only a leading numeric token. Literal signed decimal/exponent numbers remain accepted. | Existing expression evaluation. |
-| R-OSSE morph | Each meridian blends additively in radius with `((u - u0)/(1 - u0))^Rate`, `u = z/z_mouth` from the end of any extension. `FixedPart` is compared with `z/z_max` and starts at the first station at or past it, never the throat; a Circle target ignores it. Along the rollback `u > 1`, so the factor exceeds one; a start beyond the mouth's z gives negative factors (a fractional `Rate` there is refused by name, as ATH writes NaN). ATH builds no Superellipse morph on R-OSSE, and builds a Rectangle unmorphed when the depth varies around the mouth (a size-dependent tolerance, not pinned); a Circle it always morphs. For those two cases WG uses its own R-OSSE morph, whenever the depth varies at all: ATH's construction there balloons the wall far past the mouth. | Existing morph behavior. |
+| R-OSSE morph | Each meridian blends additively in radius with `((u - u0)/(1 - u0))^Rate`, `u = z/z_mouth` from the end of any extension. `FixedPart` is compared with `z/z_max` and starts at the first station at or past it, never the throat; a Circle target ignores it. Along the rollback `u > 1`, so the factor exceeds one; a start beyond the mouth's z gives negative factors (a fractional `Rate` there is refused by name, as ATH writes NaN). ATH builds no Superellipse morph on R-OSSE; a Circle it always morphs. A Rectangle it morphs only while the depth of the bare profile, rounded to a whole millimetre, is the same all around the mouth (before extension, slot, `Rot`, `tmax` and scale); otherwise it warns and builds none. V4 builds ATH's morph where the depth varies within that limit, and refuses the import, saying why, beyond it. It also refuses a varying depth together with `Rot`, `Throat.Ext.Length`, `Slot.Length`, throat stretch, a varying `m`, a `tmax` other than 1 or a zero corner radius, a no-shrink target smaller than the horn when the angle count is not ATH's, and a morph start that falls close to a row, because a match with ATH has not been shown there. ATH's wall can reach far past the mouth. V2 and V3 keep WG's own morph for a Rectangle whenever the depth varies at all, and every version uses it for a Superellipse. | Existing morph behavior. |
 | Morph clamps | `Rate` below 1.01 is used as 1.01, `FixedPart` above 0.99 as 0.99, `TargetWidth`/`TargetHeight` above 1000 mm as 1000. An implicit rectangle half-size is `floor(mouth) + 1`. On OSSE a start on the mouth station moves the mouth alone onto the target. | `Rate` in `[0, 1)` and the other values as written. |
 | `Mesh.Enclosure.Spacing` | Four margins in +x,+y,-x,-y order. | Left (-x), top (+y), right (+x), bottom (-y). |
 | Circular `Morph.TargetShape=2` | Uses the largest sampled raw mouth radius, ignoring explicit target width/height and without rounding to a whole millimetre. | Honors explicit dimensions and retains the implicit dimension rule. |

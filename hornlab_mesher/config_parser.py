@@ -12,7 +12,7 @@ from difflib import get_close_matches
 from pathlib import Path
 from typing import Any, Mapping
 from .throat_stretch import canonical_stretch_params, validate_stretch_composition, stretch_coefficients
-from .text_import import TEXT_IMPORT_VERSION_KEY, TEXT_IMPORT_VERSION, TEXT_IMPORT_V1, text_uses_import_geometry, text_geometry_version
+from .text_import import TEXT_IMPORT_VERSION_KEY, TEXT_IMPORT_VERSION, TEXT_IMPORT_V1, TEXT_IMPORT_V2, text_uses_import_geometry, text_geometry_version
 from .text_import import ATH_AXIAL_RULE_KEY, ATH_AXIAL_LEGACY, ath_axial_sampling_rule, ath_throat_extension_segments
 from .profile_common import eval_param
 
@@ -757,7 +757,7 @@ def parse_text_config(content: str) -> dict[str, Any]:
         imported_geometry = text_uses_import_geometry(content)
         saved_geometry_version = text_geometry_version(content)
         v2_geometry = imported_geometry and saved_geometry_version != TEXT_IMPORT_V1
-        v3_geometry = imported_geometry and saved_geometry_version in (None, TEXT_IMPORT_VERSION)
+        v3_geometry = imported_geometry and saved_geometry_version not in (TEXT_IMPORT_V1, TEXT_IMPORT_V2)
         axial_rule, ath_version = ath_axial_sampling_rule(content) if imported_geometry and saved_geometry_version != TEXT_IMPORT_V1 else (None, None)
     except ValueError as exc:
         if isinstance(exc, UserRefusal):
@@ -1375,6 +1375,16 @@ def parse_text_config(content: str) -> dict[str, Any]:
     if active or trunc is not None:
         from .config_builder import build_geometry_params
         build_geometry_params(config)
+    if (imported_geometry and saved_geometry_version is None and formula == "R-OSSE"
+            and "morphTarget" in morph):
+        from .config_builder import build_geometry_params
+        from .profile_sampling import validate_ath_rosse_rectangle_import
+        try:
+            params = build_geometry_params(config)[0]
+        except (ArithmeticError, ValueError):
+            params = None  # reported by the build, as before
+        if params is not None:
+            validate_ath_rosse_rectangle_import(params)
     if throat_controls is not None:
         from .adapter_controls import ath_import_config
         return ath_import_config(config, throat_controls, ath_version=ath_version)

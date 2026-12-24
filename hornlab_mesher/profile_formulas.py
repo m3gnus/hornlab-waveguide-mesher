@@ -735,6 +735,42 @@ def _rosse_main_coefficients(
     )
 
 
+def ath_rosse_search_depth(params: Mapping[str, Any], p: float) -> float:
+    """Depth of the bare R-OSSE body as ATH V2026-09a finds it for its morph.
+
+    ATH takes the deepest of the stations t = 0, 0.1 ... 1, then bisects on the
+    slope and stops when the depth moves by less than 0.01 mm. The value is
+    therefore slightly short of the true maximum. ``tmax``, extension, slot,
+    rotation and scale do not enter. Measured by bisecting the morph's
+    acceptance limit on 150 horns; 149 agree within 2e-5 mm.
+    """
+    c = _rosse_main_coefficients(p, params)
+    head = math.hypot(c.r, c.m)
+    tail = c.b * (math.hypot(c.r, 1.0 - c.m) - head)
+
+    def depth(t: float) -> float:
+        return c.L * (head - math.hypot(c.r, t - c.m) + tail * t * t)
+
+    def rising(t: float) -> bool:
+        return depth(t + 1.0e-6) > depth(t - 1.0e-6)
+
+    station = max((i / 10.0 for i in range(11)), key=depth)
+    previous = depth(station)
+    if station == 1.0 and rising(1.0):
+        return previous
+    low, high = (station, station + 0.1) if rising(station) else (station - 0.1, station)
+    while True:
+        middle = 0.5 * (low + high)
+        value = depth(middle)
+        if abs(value - previous) < 0.01:
+            return value
+        previous = value
+        if rising(middle):
+            low = middle
+        else:
+            high = middle
+
+
 def _calculate_rosse_main(
     t: float, p: float, params: Mapping[str, Any]
 ) -> tuple[float, float]:

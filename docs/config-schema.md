@@ -661,11 +661,13 @@ parsed source direction to apply axial motion.
 
 ## ATH Text Import Boundary
 
-Fresh external imports select `ath-2026-09a-v3`. Explicit saved v2 stamps and
-persisted v2 dictionaries keep `ath-2026-09a-v2` without migration. V3 inherits
-the v2 defaults below, and alone enables the ATH transform/sampling corrections
-in [ATH import controls](ath-import-controls.md). Switching an existing design
-to v3 is an explicit geometry change; loading it never switches the stamp.
+Fresh external imports select `ath-2026-09a-v4`. Explicit saved v2 and v3 stamps
+and persisted v2 and v3 dictionaries keep their version without migration. V3 inherits
+the v2 defaults below, and enables the ATH transform/sampling corrections
+in [ATH import controls](ath-import-controls.md). V4 inherits v3 and adds ATH's
+rectangle morph on an R-OSSE whose depth varies slightly around the mouth.
+Switching an existing design to a newer stamp is an explicit geometry change;
+loading it never switches the stamp.
 
 V2 ATH V2026-09a import defaults differ from native authoring: OSSE `a=45`,
 `a0=0`, `s=0.5`; R-OSSE `R=200`, `a=40`, `a0=0`, `r=0.25`, `m=0.9`,
