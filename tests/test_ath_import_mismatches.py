@@ -166,6 +166,20 @@ def test_varying_depth_from_an_older_ath_version_is_refused():
     assert _grid(parse_text_config(echo + _varying())).size  # constant depth is unaffected
 
 
+@pytest.mark.parametrize('line', ['Slot.Length = 4*cos(p)^2', 'Throat.Ext.Length = 8+cos(p)^2', 'Rot = 3*cos(p)'])
+@pytest.mark.parametrize('echo', ['', '; Ath version V2025-06\n'])
+def test_varying_prefix_or_rotation_on_a_constant_body_is_refused_at_import(line, echo):
+    with pytest.raises(ConfigError, match='a match with ATH has not been shown'):
+        parse_text_config(echo + _varying(line + '\n'))
+
+
+def test_older_ath_design_edited_to_a_varying_depth_is_refused():
+    cfg = parse_text_config('; Ath version V2025-06\n' + _varying())
+    cfg['profile']['R'] = '150 - 2*cos(p)^2'
+    with pytest.raises(ConfigError, match='V2025-06 or earlier'):
+        _grid(cfg)
+
+
 def test_rounding_noise_in_m_is_not_a_varying_m():
     parse_text_config(_varying(R='150 - 2*cos(p)^2', m='0.85*(cos(p)^2 + sin(p)^2)'))
 
