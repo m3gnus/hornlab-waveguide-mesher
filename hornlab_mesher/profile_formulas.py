@@ -745,30 +745,41 @@ def ath_rosse_search_depth(params: Mapping[str, Any], p: float) -> float:
     acceptance limit on 150 horns; 149 agree within 2e-5 mm.
     """
     c = _rosse_main_coefficients(p, params)
-    head = math.hypot(c.r, c.m)
-    tail = c.b * (math.hypot(c.r, 1.0 - c.m) - head)
 
     def depth(t: float) -> float:
-        return c.L * (head - math.hypot(c.r, t - c.m) + tail * t * t)
+        value = _rosse_axial(t, c)
+        if not math.isfinite(value):
+            raise ValueError(
+                f"R-OSSE geometry is not finite at phi={math.degrees(p) % 360.0:.1f} deg; check the profile "
+                "parameters and expressions for values that leave the formula's domain")
+        return value
 
     def rising(t: float) -> bool:
         return depth(t + 1.0e-6) > depth(t - 1.0e-6)
 
     station = max((i / 10.0 for i in range(11)), key=depth)
-    previous = depth(station)
+    value = depth(station)
     if station == 1.0 and rising(1.0):
-        return previous
+        return value
     low, high = (station, station + 0.1) if rising(station) else (station - 0.1, station)
-    while True:
+    for _ in range(60):  # bounded: a double cannot halve the bracket further
         middle = 0.5 * (low + high)
-        value = depth(middle)
+        previous, value = value, depth(middle)
         if abs(value - previous) < 0.01:
-            return value
-        previous = value
+            break
         if rising(middle):
             low = middle
         else:
             high = middle
+    return value
+
+
+def _rosse_axial(t: float, c: _RosseMainCoefficients) -> float:
+    """Axial position of the bare R-OSSE body, before any throat stretch."""
+
+    x = c.L * (math.sqrt(c.r**2 + c.m**2) - math.sqrt(c.r**2 + (t - c.m) ** 2))
+    x += c.b * c.L * (math.sqrt(c.r**2 + (1 - c.m) ** 2) - math.sqrt(c.r**2 + c.m**2)) * (t**2)
+    return x
 
 
 def _calculate_rosse_main(
@@ -777,8 +788,7 @@ def _calculate_rosse_main(
     c = _rosse_main_coefficients(p, params)
     R, r0, k, q, m, r, b, L, c1, c2, c3, s1, s2 = c
 
-    x = L * (math.sqrt(r**2 + m**2) - math.sqrt(r**2 + (t - m) ** 2))
-    x += b * L * (math.sqrt(r**2 + (1 - m) ** 2) - math.sqrt(r**2 + m**2)) * (t**2)
+    x = _rosse_axial(t, c)
     throat_r = math.sqrt(c1 + c2 * L * t + c3 * (L * t) ** 2) + r0 * (1 - k)
     mouth_r = max(0.0, R + L * (1 - math.sqrt(1 + c3 * (t - 1) ** 2)))
     y = (1 - t**q) * throat_r + (t**q) * mouth_r

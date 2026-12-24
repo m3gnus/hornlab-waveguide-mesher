@@ -1222,10 +1222,14 @@ _ROSSE_VARYING_DEPTH_UNPROVEN = (
 )
 
 
+_ROSSE_DEPTH_AZIMUTHS = np.linspace(0.0, math.tau, 720, endpoint=False).tolist()
+
+
 def _rosse_rectangle_refusal(reason: str, remedy: str, *, plain_reason: str | None = None) -> UserRefusal:
     # ``plain_reason`` spells settings in words: a client that maps setting
     # names in the diagnostic to general help would hide this specific reason.
-    message = "This R-OSSE rectangle was not imported."
+    # The same check serves an import and an edit of a design already open.
+    message = "This R-OSSE rectangle cannot be built as ATH builds it."
     return UserRefusal("ATH text", f"{message} {reason}", remedy, diagnostic=f"{message} {plain_reason or reason}")
 
 
@@ -1238,16 +1242,17 @@ def _require_ath_rosse_rectangle(params: Mapping[str, Any]) -> None:
     """
 
     # Fixed azimuths, not the grid's, so refinement cannot change the answer.
-    azimuths = np.linspace(0.0, math.tau, 72, endpoint=False).tolist()
+    # ATH also refuses a variation that falls between its own meridians.
+    azimuths = _ROSSE_DEPTH_AZIMUTHS
     depths = [math.floor(ath_rosse_search_depth(params, p) + 0.5) for p in azimuths]
     if len(set(depths)) != 1:
         raise _rosse_rectangle_refusal(
-            f"Its depth changes from about {min(depths)} to {max(depths)} mm around the mouth, and ATH builds no "
+            f"Its depth changes from about {min(depths):.6g} to {max(depths):.6g} mm around the mouth, and ATH builds no "
             "rectangle unless the depth rounds to the same whole millimetre everywhere.",
-            "Make the depth the same all around the mouth, or remove “Morph.TargetShape”, then import the file again.")
+            "Make the depth the same all around the mouth, or remove “Morph.TargetShape”, then try again.")
     unproven = [(name, words) for key, name, words in _ROSSE_VARYING_DEPTH_UNPROVEN
                 if any(eval_param(params.get(key), p, 0.0) != 0.0 for p in azimuths)]
-    if len({eval_param(params.get("m"), p, 0.85) for p in azimuths}) != 1:
+    if np.ptp([eval_param(params.get("m"), p, 0.85) for p in azimuths]) > 1.0e-9:
         # About 3 in 100 such horns are left unmorphed by ATH within the limit.
         unproven.append(("m", "a varying m"))
     if any(eval_param(params.get("tmax"), p, 1.0) != 1.0 for p in azimuths):
@@ -1260,7 +1265,7 @@ def _require_ath_rosse_rectangle(params: Mapping[str, Any]) -> None:
         reason = "Its depth changes around the mouth, and a match with ATH has not been shown together with {}."
         raise _rosse_rectangle_refusal(
             reason.format(", ".join(f"“{name}”" for name, _words in unproven)),
-            "Remove the named settings, or make the depth the same all around the mouth, then import the file again.",
+            "Remove the named settings, or make the depth the same all around the mouth, then try again.",
             plain_reason=reason.format(", ".join(words for _name, words in unproven)))
 
 
@@ -1296,8 +1301,20 @@ def validate_ath_rosse_rectangle_import(params: Mapping[str, Any]) -> None:
     """
 
     if (params.get("type") != "R-OSSE" or not uses_v4_text_import_geometry(params)
-            or not uses_current_ath_axial_sampling(params) or _morph_target_shape(params, 0.0) != 1):
+            or _morph_target_shape(params, 0.0) != 1):
         return
+    try:
+        depths = [ath_rosse_search_depth(params, p) for p in _ROSSE_DEPTH_AZIMUTHS]
+    except (ArithmeticError, ValueError):
+        return  # A profile that is not finite is reported by the build itself.
+    if max(depths) - min(depths) <= 1.0e-9 * max(1.0, max(depths)):
+        return
+    if not uses_current_ath_axial_sampling(params):
+        raise _rosse_rectangle_refusal(
+            "Its depth changes around the mouth, and a match with ATH has not been shown for a file "
+            "written by ATH V2025-06 or earlier.",
+            "Make the depth the same all around the mouth, or save the file again with ATH V2025-12 or later, then "
+            "try again.")
     try:
         grid = build_point_grid_arrays({**params, "wallThickness": 0.0, "scale": 1.0, "quadrants": 1234})
     except UserRefusal as exc:
@@ -1306,25 +1323,22 @@ def validate_ath_rosse_rectangle_import(params: Mapping[str, Any]) -> None:
         return  # Other unbuildable settings are reported by the build itself.
     except (ArithmeticError, ValueError):
         grid = None
-    enlarge = ("Its depth changes around the mouth, and “Morph.TargetWidth” or “Morph.TargetHeight” is smaller than the "
-               "horn, where a match with ATH has not been shown for this “Mesh.AngularSegments”.")
-    enlarge_remedy = ("Set “Morph.AllowShrinkage” to 1, enlarge the target, or set “Mesh.AngularSegments” to 32 or 48, "
-                      "then import the file again.")
     if grid is None:
-        depths = {ath_rosse_search_depth(params, p) for p in np.linspace(0.0, math.tau, 72, endpoint=False).tolist()}
-        if max(depths) - min(depths) > 1.0e-9 * max(depths):
-            raise _rosse_rectangle_refusal(enlarge, enlarge_remedy)
-        return
+        raise _rosse_rectangle_refusal(
+            "Its depth changes around the mouth, and this target could not be built on it.",
+            "Set “Morph.AllowShrinkage” to 1, enlarge “Morph.TargetWidth” and “Morph.TargetHeight”, or make the depth "
+            "the same all around the mouth, then try again.")
     z = np.asarray(grid["inner_grid"], dtype=np.float64)[..., 2]
-    deepest = z.max(axis=1)
-    if np.ptp(deepest) <= 1.0e-9 * max(1.0, float(deepest.max())):
-        return
     # ATH enlarges a no-shrink target from the deficit at its own azimuths, so
     # the result is only ATH's when both grids have the same ones.
     authored = [eval_param(params.get(key), 0.0, 0.0) / 2.0 for key in ("morphWidth", "morphHeight")]
     if (len(grid["angle_list"]) != int(eval_param(params.get("angularSegments"), 0.0, 0.0))
             and any(half > size + 1.0e-9 for half, size in zip(grid.get("morph_half_dimensions", ()), authored) if size > 0.0)):
-        raise _rosse_rectangle_refusal(enlarge, enlarge_remedy)
+        raise _rosse_rectangle_refusal(
+            "Its depth changes around the mouth, and “Morph.TargetWidth” or “Morph.TargetHeight” is smaller than the "
+            "horn, where a match with ATH has not been shown for this “Mesh.AngularSegments”.",
+            "Set “Morph.AllowShrinkage” to 1, enlarge the target, or set “Mesh.AngularSegments” to 32 or 48, "
+            "then try again.")
     fixed = ath_morph_fixed_part(params, 0.0)
     factor = float(params.get("athAxialScale", 1.0))
     starts = set()
@@ -1340,7 +1354,7 @@ def validate_ath_rosse_rectangle_import(params: Mapping[str, Any]) -> None:
         raise _rosse_rectangle_refusal(
             "Its depth changes around the mouth, and the start of the morph falls between two mesh rows, "
             "where a match with ATH has not been shown.",
-            "Change “Morph.FixedPart” or “Mesh.LengthSegments” slightly, then import the file again.")
+            "Change “Morph.FixedPart” or “Mesh.LengthSegments” slightly, then try again.")
 
 
 def _ath_rosse_morph_factors(

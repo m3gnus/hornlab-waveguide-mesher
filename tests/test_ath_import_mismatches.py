@@ -146,6 +146,30 @@ def test_rosse_rectangle_with_an_ambiguous_morph_start_is_refused():
         parse_text_config(text)
 
 
+@pytest.mark.parametrize('term', ['2.12*sin(4*p)^2', '20*abs(sin(4*p))^150'])
+def test_rosse_rectangle_variation_between_mesh_rows_is_refused(term):
+    # ATH V2026-09a refuses both, although its own meridians miss the first.
+    with pytest.raises(ConfigError, match='same whole millimetre'):
+        parse_text_config(_varying(R=f'150 - {term}'))
+
+
+@pytest.mark.parametrize('terms', [{'R': '1e999*cos(p)^2'}, {'b': '1e999'}, {'r': '1e999'}])
+def test_non_finite_rosse_rectangle_fails_instead_of_searching_forever(terms):
+    with pytest.raises((ValueError, ConfigError)):
+        _grid(parse_text_config(_varying(**terms)))
+
+
+def test_varying_depth_from_an_older_ath_version_is_refused():
+    echo = '; Ath version V2025-06\n'
+    with pytest.raises(ConfigError, match='V2025-06 or earlier'):
+        parse_text_config(echo + _varying(R='150 - 2*cos(p)^2'))
+    assert _grid(parse_text_config(echo + _varying())).size  # constant depth is unaffected
+
+
+def test_rounding_noise_in_m_is_not_a_varying_m():
+    parse_text_config(_varying(R='150 - 2*cos(p)^2', m='0.85*(cos(p)^2 + sin(p)^2)'))
+
+
 def test_no_shrink_target_on_another_angle_grid_is_refused():
     # WG rounds 24 azimuths to 28, so the enlarged target is not ATH's.
     small = dict(R='150 - 2*cos(p)^2')
