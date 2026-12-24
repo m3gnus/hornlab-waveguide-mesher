@@ -180,6 +180,22 @@ def test_older_ath_design_edited_to_a_varying_depth_is_refused():
         _grid(cfg)
 
 
+def _quarter(**terms):
+    # sqrt(sin(p)) and cos(p)^2.5 exist only in part of the circle.
+    return _varying('Mesh.Quadrants = 1\n', **terms)
+
+
+@pytest.mark.parametrize('terms', [{'q': '3.4 + 0.5*cos(p)^2.5'}, {'q': '3.4+0.1*sqrt(sin(p))'},
+                                   {'r': '0.4 + 0*sqrt(sin(p))'}])
+def test_constant_depth_quarter_model_may_use_expressions_valid_in_its_part(terms):
+    assert _grid(parse_text_config(_quarter(**terms))).size
+
+
+def test_varying_depth_only_valid_in_a_quarter_is_refused_at_import():
+    with pytest.raises(ConfigError, match='not valid all the way around'):
+        parse_text_config(_quarter(R='150 - 2*cos(p)^2.5'))
+
+
 def test_rounding_noise_in_m_is_not_a_varying_m():
     parse_text_config(_varying(R='150 - 2*cos(p)^2', m='0.85*(cos(p)^2 + sin(p)^2)'))
 

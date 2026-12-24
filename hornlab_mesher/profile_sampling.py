@@ -1223,7 +1223,7 @@ _ROSSE_VARYING_DEPTH_UNPROVEN = (
 
 
 _ROSSE_DEPTH_AZIMUTHS = np.linspace(0.0, math.tau, 720, endpoint=False).tolist()
-_ROSSE_BODY_KEYS = ("R", "r0", "k", "q", "m", "r", "b", "a", "a0")
+_ROSSE_BODY_KEYS = ("R", "r0", "k", "m", "r", "b", "a", "a0")  # q shapes the radius only
 
 
 @functools.lru_cache(maxsize=64)
@@ -1237,6 +1237,15 @@ def _rosse_body_depths(body: tuple[Any, ...]) -> tuple[float, ...]:
 def _rosse_search_depths(params: Mapping[str, Any]) -> tuple[float, ...]:
     values = (params.get(key) for key in _ROSSE_BODY_KEYS)
     return _rosse_body_depths(tuple(v if v is None or isinstance(v, (int, float)) else str(v) for v in values))
+
+
+def _body_depth_is_constant(params: Mapping[str, Any]) -> bool:
+    """Whether the bare body is equally deep wherever it can be evaluated."""
+
+    try:
+        return _depth_is_constant(_rosse_search_depths(params))
+    except (ArithmeticError, ValueError):
+        return True  # Only the built part exists, and its grid was just compared.
 
 
 def _depth_is_constant(depths: Any) -> bool:
@@ -1268,23 +1277,32 @@ def _require_ath_rosse_rectangle(params: Mapping[str, Any]) -> None:
             "Make the depth the same all around the mouth, or save the file again with ATH V2025-12 or later, then "
             "try again.")
     azimuths = _ROSSE_DEPTH_AZIMUTHS
-    depths = [math.floor(depth + 0.5) for depth in _rosse_search_depths(params)]
-    if len(set(depths)) != 1:
+    unproven = []
+    try:
+        depths = {math.floor(depth + 0.5) for depth in _rosse_search_depths(params)}
+        unproven += [(name, words) for key, name, words in _ROSSE_VARYING_DEPTH_UNPROVEN
+                     if any(eval_param(params.get(key), p, 0.0) != 0.0 for p in azimuths)]
+        if np.ptp([eval_param(params.get("m"), p, 0.85) for p in azimuths]) > 1.0e-9:
+            # About 3 in 100 such horns are left unmorphed by ATH within the limit.
+            unproven.append(("m", "a varying m"))
+        if any(eval_param(params.get("tmax"), p, 1.0) != 1.0 for p in azimuths):
+            unproven.append(("tmax", "a tmax other than 1"))  # mostly matches; one start row did not
+        if any(stretch_coefficients(params)):
+            unproven.append(("s1/s2", "throat stretch"))
+        if any(eval_param(params.get("morphCorner"), p, 0.0) <= 0.0 for p in azimuths):
+            unproven.append(("Morph.CornerRadius = 0", "a zero corner radius"))
+    except (ArithmeticError, ValueError) as exc:
+        # A quarter or half model may use an expression valid only in its part.
+        raise _rosse_rectangle_refusal(
+            "Its depth changes around the mouth, and a match with ATH has not been shown for an expression that "
+            "is not valid all the way around.",
+            "Use expressions that are valid for every angle p, or make the depth the same all around the mouth, then "
+            "try again.") from exc
+    if len(depths) != 1:
         raise _rosse_rectangle_refusal(
             f"Its depth changes from about {min(depths):.6g} to {max(depths):.6g} mm around the mouth, and ATH builds no "
             "rectangle unless the depth rounds to the same whole millimetre everywhere.",
             "Make the depth the same all around the mouth, or remove “Morph.TargetShape”, then try again.")
-    unproven = [(name, words) for key, name, words in _ROSSE_VARYING_DEPTH_UNPROVEN
-                if any(eval_param(params.get(key), p, 0.0) != 0.0 for p in azimuths)]
-    if np.ptp([eval_param(params.get("m"), p, 0.85) for p in azimuths]) > 1.0e-9:
-        # About 3 in 100 such horns are left unmorphed by ATH within the limit.
-        unproven.append(("m", "a varying m"))
-    if any(eval_param(params.get("tmax"), p, 1.0) != 1.0 for p in azimuths):
-        unproven.append(("tmax", "a tmax other than 1"))  # mostly matches; one start row did not
-    if any(stretch_coefficients(params)):
-        unproven.append(("s1/s2", "throat stretch"))
-    if any(eval_param(params.get("morphCorner"), p, 0.0) <= 0.0 for p in azimuths):
-        unproven.append(("Morph.CornerRadius = 0", "a zero corner radius"))
     if unproven:
         reason = "Its depth changes around the mouth, and a match with ATH has not been shown together with {}."
         raise _rosse_rectangle_refusal(
@@ -1308,9 +1326,11 @@ def _ath_builds_rosse_morph(params: Mapping[str, Any], z_values: np.ndarray) -> 
     if shape != 1 or not (current or v4):
         return current and shape == 2
     z = np.asarray(z_values, dtype=np.float64)
+    if not np.isfinite(z).all():
+        return False  # refused with its own message once the grid is complete
     tolerance = 1.0e-9 * max(1.0, float(np.max(np.abs(z))))
     if (np.ptp(z[:, -1]) <= tolerance and np.ptp(np.max(z, axis=1)) <= tolerance
-            and (not v4 or _depth_is_constant(_rosse_search_depths(params)))):
+            and (not v4 or _body_depth_is_constant(params))):
         return current
     if not v4:
         return False
@@ -1330,20 +1350,19 @@ def validate_ath_rosse_rectangle_import(params: Mapping[str, Any]) -> None:
     if (params.get("type") != "R-OSSE" or not uses_v4_text_import_geometry(params)
             or _morph_target_shape(params, 0.0) != 1):
         return
-    try:
-        grid = build_point_grid_arrays({**params, "wallThickness": 0.0, "scale": 1.0, "quadrants": 1234})
-    except UserRefusal as exc:
-        if exc.field == "ATH text":
-            raise
-        return  # Other unbuildable settings are reported by the build itself.
-    except (ArithmeticError, ValueError):
-        grid = None
-    if grid is None:
+    # Judge the whole circle; fall back to the authored part when only that
+    # part of the horn can be evaluated.
+    grid = None
+    for quadrants in (1234, params.get("quadrants", 1234)):
         try:
-            if _depth_is_constant(_rosse_search_depths(params)):
-                return
-        except (ArithmeticError, ValueError):
-            return  # A profile that is not finite is reported by the build itself.
+            grid = build_point_grid_arrays({**params, "wallThickness": 0.0, "scale": 1.0, "quadrants": quadrants})
+            break
+        except (ArithmeticError, ValueError) as exc:
+            if isinstance(exc, UserRefusal) and exc.field == "ATH text":
+                raise
+    if grid is None:
+        if _body_depth_is_constant(params):
+            return  # not this check's concern; the build reports it
         raise _rosse_rectangle_refusal(
             "Its depth changes around the mouth, and this target could not be built on it.",
             "Set “Morph.AllowShrinkage” to 1, enlarge “Morph.TargetWidth” and “Morph.TargetHeight”, or make the depth "
