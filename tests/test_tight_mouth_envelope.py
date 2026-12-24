@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 
 from hornlab_mesher import build_from_config, build_geometry_params
+from hornlab_mesher.errors import UserRefusal
 from hornlab_mesher.freeform import validate_outer_offset_grid
 from hornlab_mesher.preview.api import build_preview_geometry
 from hornlab_mesher.profile_sampling import build_point_grid_arrays
@@ -143,7 +144,13 @@ def test_curled_rosse_preview_and_solve_agree(profile, tmp_path, caplog):
     assert any(surface.role.startswith('horn.outer') for surface in preview.surfaces)
     assert not [r for r in caplog.records if 'self-intersects' in r.getMessage()
                 or 'normal outer offset' in r.getMessage()]
-    result = build_from_config(config, tmp_path / 'curl.msh')
+    try:
+        result = build_from_config(config, tmp_path / 'curl.msh')
+    except UserRefusal as exc:
+        # gmsh leaves 4 to 29% of the affected faces unmeshed on the
+        # tighter curls. That mesh used to be written; now it must be refused.
+        assert 'regions without triangles' in str(exc) and profile['tmax'] > 1.1
+        return
     assert not result.metadata.get('outerOffsetFold')
     _assert_closed_valid_mesh(result, require_positive_volume=True)
     certificate = result.metadata['outerEnvelopeClearance']

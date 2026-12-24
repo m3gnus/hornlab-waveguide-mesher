@@ -216,6 +216,24 @@ configuration. That is worth reconciling against the branch's own reported
 1,630 → 2,644 triangle change on what appears to be the same stock R-OSSE, but it
 is noted rather than chased here.
 
+## Incomplete surface meshes are refused
+
+gmsh (4.15.2 and 5.0.0) can return from `generate(2)` without an error after
+meshing a strongly folded face only in part, for example the corners of an
+R-OSSE rectangle in ATH's shape, or an R-OSSE mouth with `tmax` above 1. The
+rim is still meshed completely, so open edges show nothing. Every build
+therefore samples each CAD face and refuses the mesh when a point is farther
+from that face's triangles than half the longest edge of every triangle near
+it (`surface_coverage.py`). The refusal is a `UserRefusal`, and it does not
+trigger the approximating-fit retry.
+
+The limit is relative to the triangles, not a resolution requirement. Over the
+test suite and deliberately crude meshes down to 23 triangles, complete meshes
+reach 0.41 edges and incomplete ones start at 0.72. An area comparison cannot
+separate the two: a complete four-triangle throat cap has 64% of its CAD area,
+while a horn missing a corner can have 94%. The converse limit is that a fold
+narrower than about one triangle can still be bridged without a refusal.
+
 ## Surface deviation control and reports
 
 `mesh.surface_deviation_mm` optionally adds the shared OCC curvature field to
