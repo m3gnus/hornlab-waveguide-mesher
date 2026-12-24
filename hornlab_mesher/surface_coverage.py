@@ -15,7 +15,7 @@ coarse.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import numpy as np
@@ -29,10 +29,12 @@ logger = logging.getLogger(__name__)
 # Coarse chords across a tightly rolled lip reach 0.72.
 MAX_GAP_IN_EDGES = 1.0
 # A fold is cut when a gap exceeds half an edge and an edge on that face spans
-# more than this many times its own length of wall. Coarse but complete meshes
-# reach 2.05, also on lips that roll back by half a turn.
+# more than this many times its own length of wall. That edge must also span
+# more wall than gmsh would leave unsplit at the requested size: on a tight lip
+# a mesh as coarse as requested has such edges too, and is left alone.
 CUT_GAP_IN_EDGES = 0.5
 CUT_DETOUR = 2.1
+CUT_SPAN_IN_SIZES = 1.4
 # Guide points reach a little beyond the cut and stand half an edge apart. At
 # 0.6 some coarse folds stay cut; 0.4 adds triangles without closing more.
 _PIN_GAP_IN_EDGES = 0.25
@@ -186,9 +188,10 @@ def measure_surface_coverage(gmsh: Any, *, limit: float = MAX_GAP_IN_EDGES) -> d
     return {"sample_count": sampled, "uncovered": uncovered}
 
 
-def _longest_detour(gmsh: Any, surface: int, pinned: dict[int, np.ndarray]) -> float:
+def _longest_detour(gmsh: Any, surface: int, pinned: dict[int, np.ndarray], shortest_mm: float) -> float:
     """Largest ratio of wall length to straight length over a face's edges.
 
+    Edges that span at most ``shortest_mm`` of wall do not count.
     ``pinned`` holds the parameters of the guide points already on the face,
     which gmsh does not report.
     """
@@ -215,7 +218,8 @@ def _longest_detour(gmsh: Any, surface: int, pinned: dict[int, np.ndarray]) -> f
     wall = np.asarray(gmsh.model.getValue(2, surface, line.ravel().tolist()), dtype=float).reshape(-1, 17, 3)
     length = np.linalg.norm(np.diff(wall, axis=1), axis=2).sum(axis=1)
     straight = np.linalg.norm(wall[:, 0] - wall[:, -1], axis=1)
-    return float((length[straight > 0.0] / straight[straight > 0.0]).max(initial=1.0))
+    counted = (straight > 0.0) & (length > shortest_mm)
+    return float((length[counted] / straight[counted]).max(initial=1.0))
 
 
 def _guide_points(gmsh: Any, surface: int, corners: np.ndarray) -> list[tuple[np.ndarray, np.ndarray]]:
@@ -232,6 +236,8 @@ def _guide_points(gmsh: Any, surface: int, corners: np.ndarray) -> list[tuple[np
         return np.asarray(values, dtype=float).reshape(-1, 3)
 
     points = evaluate(np.stack(np.meshgrid(*fine, indexing="ij"), axis=-1))
+    if not np.isfinite(points).all():
+        return []
     cut = _gaps_in_edges(points, corners, CUT_GAP_IN_EDGES) > CUT_GAP_IN_EDGES
     if not cut.any():
         return []
@@ -284,35 +290,52 @@ def remove_flat_leftovers(gmsh: Any) -> None:
             gmsh.model.mesh.removeElements(2, surface, np.asarray(elements)[flat].tolist())
 
 
-def mesh_cut_folds(gmsh: Any, generate: Callable[[], None]) -> int:
+def mesh_cut_folds(gmsh: Any, generate: Callable[[], None], sizes_mm: Mapping[int, float]) -> int:
     """Mesh again with guide points on folds the mesh cut off.
 
+    ``sizes_mm`` holds the coarsest requested size per face, where it is less
+    than the model's coarsest.
     Returns how many points that took. A mesh without a cut fold is left
     exactly as it is.
     """
 
     pinned: dict[int, dict[int, np.ndarray]] = {}
+    coarsest = gmsh.option.getNumber("Mesh.MeshSizeMax")
     # Closing a slight cut can open one beside it, so look again.
     for _ in range(_PIN_ROUNDS):
         try:
-            cut = [entry["surface"] for entry in measure_surface_coverage(gmsh, limit=CUT_GAP_IN_EDGES)["uncovered"]]
+            # A gap that would be refused is closed whatever its edges span.
+            cut = {entry["surface"]: 0.0 if entry["gap_in_edges"] > MAX_GAP_IN_EDGES
+                   else CUT_SPAN_IN_SIZES * sizes_mm.get(entry["surface"], coarsest)
+                   for entry in measure_surface_coverage(gmsh, limit=CUT_GAP_IN_EDGES)["uncovered"]}
             faces = _triangles_by_surface(gmsh) if cut else {}
-            found = [(surface, _guide_points(gmsh, surface, faces[surface])) for surface in cut
+            found = [(surface, _guide_points(gmsh, surface, faces[surface])) for surface, shortest in cut.items()
                      if len(faces[surface])
-                     and _longest_detour(gmsh, surface, pinned.get(surface, {})) > CUT_DETOUR]
+                     and _longest_detour(gmsh, surface, pinned.get(surface, {}), shortest) > CUT_DETOUR]
         except Exception as exc:  # noqa: BLE001 - the finished mesh is still judged
             logger.warning("[hornlab-mesher] cut folds could not be looked for: %s: %s", type(exc).__name__, exc)
             break
         found = [(surface, points) for surface, points in found if len(points)]
         if not found:
             break
-        gmsh.model.mesh.clear()
+        # On models built with gmsh's own kernel, OCC would number its points
+        # from 1 again and ``embed`` would take an old point of that number.
+        gmsh.model.occ.setMaxTag(0, max(tag for _, tag in gmsh.model.getEntities(0)))
         for surface, points in found:
             pinned.setdefault(surface, {}).update((gmsh.model.occ.addPoint(*point), at) for at, point in points)
-        gmsh.model.occ.synchronize()
-        for surface, tags in pinned.items():
-            gmsh.model.mesh.embed(0, list(tags), 2, surface)
-        generate()
+        gmsh.model.mesh.clear()
+        try:
+            gmsh.model.occ.synchronize()
+            for surface, tags in pinned.items():
+                gmsh.model.mesh.embed(0, list(tags), 2, surface)
+            generate()
+        except Exception as exc:  # noqa: BLE001 - go back to the mesh without guide points
+            logger.warning("[hornlab-mesher] cut folds could not be meshed: %s: %s", type(exc).__name__, exc)
+            gmsh.model.mesh.removeEmbedded([(2, surface) for surface in pinned], 0)
+            gmsh.model.removeEntities([(0, tag) for tags in pinned.values() for tag in tags])
+            gmsh.model.mesh.clear()
+            generate()
+            return 0
     return sum(len(tags) for tags in pinned.values())
 
 
@@ -331,8 +354,8 @@ def require_complete_surface_mesh(gmsh: Any) -> dict[str, Any]:
             "Mesh",
             "The mesh cuts off part of the surface, so it is not the horn you designed. "
             f"The largest gap is near x {x:.0f}, y {y:.0f}, z {z:.0f} mm.",
-            "Make the shape gentler there: for a Rectangle, set Morph target to Superellipse or raise Corner radius; "
-            "for a mouth that curls back, lower Truncation limit. Then try again.",
+            "Make the shape gentler there, then try again. For a Rectangle, setting Morph target to Superellipse or "
+            "raising Corner radius can help; for a mouth that curls back, lowering Truncation limit can.",
             diagnostic=(
                 f"incomplete surface mesh: {len(report['uncovered'])} CAD face(s) are partly missing; "
                 f"surface {worst['surface']} is {worst['gap_mm']:.3g} mm from the mesh near "

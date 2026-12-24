@@ -437,7 +437,9 @@ def build_mesh_with_info(
             ) else 0
             _generate(fewest_curve_points)
             from .surface_coverage import mesh_cut_folds, remove_flat_leftovers, require_complete_surface_mesh
-            guide_points = mesh_cut_folds(gmsh, lambda: _generate(fewest_curve_points))
+            wall_size = max(mesh_density.throat_res_mm, mesh_density.mouth_res_mm)
+            guide_points = mesh_cut_folds(gmsh, lambda: _generate(fewest_curve_points),
+                                          dict.fromkeys(built.mesh_surface_groups.get("inner", ()), wall_size))
             if guide_points:
                 built.metadata["surface_guide_points"] = guide_points
             gmsh.model.mesh.removeDuplicateNodes()

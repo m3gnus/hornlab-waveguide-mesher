@@ -1,4 +1,4 @@
-"""A mesh that misses part of its CAD surface must never leave the mesher."""
+"""A horn build must not write a mesh that misses part of its CAD surface."""
 
 import json
 import subprocess
@@ -19,12 +19,16 @@ FOLDED = {
     'profile': {'R': 150, 'r0': 12.7, 'a0': 10, 'a': 50, 'k': 1, 'r': 0.4, 'b': 0.2, 'm': 0.85, 'q': 3.4,
                 '_athLengthMode': 'total'},
     'mesh': {'angularSegments': 32, 'lengthSegments': 20, 'wallThickness': 0, 'quadrants': 1,
-             'throatResolution': 6, 'mouthResolution': 14, 'rearResolution': 25,
+                      'throatResolution': 6, 'mouthResolution': 14, 'rearResolution': 25,
+             # The approximating fit must not hide a failed repair.
+             'surfaceFit': 'interpolate',
              'samplingMode': 'ath-default-zmap'},
     '_textImportVersion': 'ath-2026-09a-v3', '_athAxialSamplingRule': 'ath-v2025-12+',
     'morph': {'morphTarget': 1, 'morphWidth': 320, 'morphHeight': 320, 'morphCorner': 20, 'morphFixed': 0.2,
               '_morphKeepsSlot': False},
 }
+# A small ordinary R-OSSE whose tight lip the mesh cuts across at 20 mm.
+CUT_LIP = {'R': 75, 'r0': 12.7, 'a': 16, 'a0': 8, 'k': 1.32, 'r': .07, 'b': .42, 'm': .83, 'q': 2.4}
 # Builds one config and prints the verdict with its number of guide points.
 # "plain" leaves the guide points out and lets an incomplete mesh through, as
 # every build did before.
@@ -36,7 +40,7 @@ from hornlab_mesher.errors import ConfigError
 from hornlab_mesher.mesher import MesherError
 config, output, plain = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3] == "plain"
 if plain:
-    surface_coverage.mesh_cut_folds = lambda gmsh, generate: 0
+    surface_coverage.mesh_cut_folds = lambda gmsh, generate, sizes: 0
     surface_coverage.require_complete_surface_mesh = lambda gmsh: {}
 try:
     result = build_from_config(config, output)
@@ -45,7 +49,7 @@ except (ConfigError, MesherError) as exc:
     verdict = [str(exc), 0, 0]
 print("VERDICT", json.dumps(verdict))
 '''
-SECONDS = 120
+SECONDS = 300
 
 
 def _folded(**changes):
@@ -53,7 +57,7 @@ def _folded(**changes):
 
 
 def _build_in_child(config, output, *, plain=False):
-    """Meshing a folded face may not finish everywhere, so it gets a time limit."""
+    """A folded face can keep gmsh busy for minutes, so the build gets a limit."""
 
     try:
         done = subprocess.run(
@@ -62,7 +66,7 @@ def _build_in_child(config, output, *, plain=False):
             cwd=Path(surface_coverage.__file__).parents[1],
         )
     except subprocess.TimeoutExpired:
-        pytest.skip(f'gmsh did not finish this folded face within {SECONDS} s on this platform')
+        pytest.fail(f'gmsh did not finish this folded face within {SECONDS} s')
     lines = [line for line in done.stdout.splitlines() if line.startswith('VERDICT ')]
     assert lines, done.stderr[-2000:]
     return json.loads(lines[-1][8:])
@@ -94,6 +98,9 @@ FOLDS = {
     'corner60': {'morph': {'morphCorner': 60}},
     'wide': {'morph': {'morphWidth': 400}},
     'small': {'morph': {'morphWidth': 300, 'morphHeight': 240}},
+    # gmsh puts its own node on a guide point here.
+    'doubled-node': {'mesh': {'throatResolution': 10, 'mouthResolution': 18},
+                     'morph': {'morphWidth': 339, 'morphHeight': 336, 'morphCorner': 24}},
 }
 
 
@@ -105,7 +112,7 @@ def test_folded_horns_are_meshed_completely(tmp_path, name):
     verdict, points, _ = _build_in_child(config, guided)
     assert verdict == 'built' and points > 0
     before, after = _independent_worst_gap(plain, config), _independent_worst_gap(guided, config)
-    # Measured on gmsh 4.15.2: 11 to 31 mm before, 3 to 7 mm after.
+    # Measured on gmsh 4.15.2: 21 to 33 mm before, 2 to 6 mm after.
     assert before > 10.0 and after < 0.5 * before
 
 
@@ -156,8 +163,61 @@ def test_the_triangle_limit_holds_for_the_completed_mesh(tmp_path):
     assert not output.exists()
 
 
+@pytest.mark.parametrize('profile, sizes, cut', [
+    ({'R': 66, 'r0': 9, 'a': 21, 'a0': 0, 'k': 2.38, 'r': .11, 'b': .07, 'm': .83, 'q': 3.8}, (8, 100, 80), False),
+    ({'R': 48, 'r0': 12.7, 'a': 16, 'a0': 15, 'k': 1.56, 'r': .11, 'b': .51, 'm': .91, 'q': 3.7}, (12, 40, 25), False),
+    (CUT_LIP, (8, 20, 25), True),
+])
+def test_only_edges_longer_than_requested_count_as_cuts(tmp_path, profile, sizes, cut):
+    # On the first two the longest edge spans no more wall than was asked for;
+    # on the third one spans 40 mm where 20 mm was.
+    config = {'formula': 'R-OSSE', 'mode': 'bare', 'profile': profile,
+              'mesh': {'quadrants': 1, 'wallThickness': 0,
+                       **dict(zip(('throatResolution', 'mouthResolution', 'rearResolution'), sizes))}}
+    points = build_from_config(config, tmp_path / 'lip.msh').metadata.get('surface_guide_points', 0)
+    assert (points > 0) is cut
+
+
+def test_guide_points_get_their_own_numbers_beside_gmsh_patches(tmp_path):
+    # The rear shape is built with gmsh's kernel, which numbers points itself.
+    config = _folded(morph={'morphCorner': 5},
+                     mesh={'wallThickness': 8, 'max_triangles': 200000, 'athRearShape': 3, 'athRearFrontOffset': 40.0,
+                           'athRearStep': 50.0, 'throatResolution': 9, 'mouthResolution': 22})
+    verdict, points, _ = _build_in_child({**config, 'mode': 'freestanding'}, tmp_path / 'rear.msh')
+    assert verdict == 'built' and points > 0
+
+
+def test_a_failed_repair_keeps_the_first_mesh(tmp_path, monkeypatch, caplog):
+    import gmsh
+
+    config = {'formula': 'R-OSSE', 'mode': 'bare', 'profile': CUT_LIP,
+              'mesh': {'quadrants': 1, 'wallThickness': 0, 'throatResolution': 8, 'mouthResolution': 20,
+                       'rearResolution': 25}}
+    with monkeypatch.context() as patch:
+        patch.setattr(surface_coverage, 'mesh_cut_folds', lambda gmsh, generate, sizes: 0)
+        build_from_config(config, tmp_path / 'plain.msh')
+    embed, generate, armed = gmsh.model.mesh.embed, gmsh.model.mesh.generate, []
+
+    def arm(*args):
+        armed.append(True)
+        return embed(*args)
+
+    def fail(*args):
+        if armed:
+            armed.clear()
+            raise RuntimeError('no second mesh')
+        return generate(*args)
+
+    monkeypatch.setattr(gmsh.model.mesh, 'embed', arm)
+    monkeypatch.setattr(gmsh.model.mesh, 'generate', fail)
+    result = build_from_config(config, tmp_path / 'failed.msh')
+    assert 'could not be meshed: RuntimeError' in caplog.text
+    assert 'approximating' not in caplog.text and 'surface_guide_points' not in result.metadata
+    assert (tmp_path / 'plain.msh').read_bytes() == (tmp_path / 'failed.msh').read_bytes()
+
+
 def test_a_fold_that_stays_cut_is_refused(tmp_path, monkeypatch):
-    monkeypatch.setattr(surface_coverage, 'mesh_cut_folds', lambda gmsh, generate: 0)
+    monkeypatch.setattr(surface_coverage, 'mesh_cut_folds', lambda gmsh, generate, sizes: 0)
     output = tmp_path / 'cut.msh'
     curl = {'formula': 'R-OSSE', 'mode': 'freestanding', 'profile': {'tmax': 1.3},
             'mesh': {'quadrants': 1, 'wallThickness': 6}}
@@ -177,12 +237,13 @@ def test_coarse_but_complete_meshes_pass(tmp_path, sizes):
     assert result.metadata['surface_coverage']['sample_count'] > 0
 
 
+@pytest.mark.parametrize('quadrants', [12, 1234])
 @pytest.mark.parametrize('radius', [45, 54.3, 65, 100])
-def test_coarse_chords_across_a_tight_lip_pass(tmp_path, radius):
+def test_coarse_chords_across_a_tight_lip_pass(tmp_path, radius, quadrants):
     # At the default sizes these chords stand up to 0.61 edges off the wall.
-    config = {'formula': 'R-OSSE', 'mode': 'bare', 'mesh': {'quadrants': 12},
+    config = {'formula': 'R-OSSE', 'mode': 'bare', 'mesh': {'quadrants': quadrants},
               'profile': {'R': radius, 'a': 27, 'r': 0.17, 'b': 0.51, 'r0': 9}}
-    assert build_from_config(config, tmp_path / 'lip.msh').n_triangles > 0
+    assert 'surface_guide_points' not in build_from_config(config, tmp_path / 'lip.msh').metadata
 
 
 def _remove_triangles(monkeypatch, select):
