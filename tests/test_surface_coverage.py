@@ -178,6 +178,13 @@ def test_only_edges_longer_than_requested_count_as_cuts(tmp_path, profile, sizes
     assert (points > 0) is cut
 
 
+def test_a_gap_that_would_be_refused_is_repaired_whatever_its_edges_span(tmp_path, monkeypatch):
+    monkeypatch.setattr(surface_coverage, 'CUT_SPAN_IN_SIZES', 1e9)
+    curl = {'formula': 'R-OSSE', 'mode': 'freestanding', 'profile': {'tmax': 1.3},
+            'mesh': {'quadrants': 1, 'wallThickness': 6}}
+    assert build_from_config(curl, tmp_path / 'curl.msh').metadata['surface_guide_points'] > 0
+
+
 def test_guide_points_get_their_own_numbers_beside_gmsh_patches(tmp_path):
     # The rear shape is built with gmsh's kernel, which numbers points itself.
     config = _folded(morph={'morphCorner': 5},
@@ -234,7 +241,8 @@ ATH_FIXTURES = Path(__file__).parent / 'fixtures' / 'ath_import' / 'ath-v2026-09
 def test_coarse_but_complete_meshes_pass(tmp_path, sizes):
     config = {**PLAIN, 'mesh': {**PLAIN['mesh'], 'throatResolution': sizes[0], 'mouthResolution': sizes[1]}}
     result = build_from_config(config, tmp_path / 'plain.msh')
-    assert result.metadata['surface_coverage']['sample_count'] > 0
+    # Only a check that could not run is reported.
+    assert 'surface_coverage' not in result.metadata
 
 
 @pytest.mark.parametrize('quadrants', [12, 1234])

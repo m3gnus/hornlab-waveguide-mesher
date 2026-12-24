@@ -468,7 +468,7 @@ def build_mesh_with_info(
             # but an output write must never retry with different geometry.
             fitting = False
             # A refusal here is final: another surface fit would change the wall.
-            built.metadata["surface_coverage"] = require_complete_surface_mesh(gmsh)
+            built.metadata.update(require_complete_surface_mesh(gmsh))
             from .tessellation import observe_surface_deviation
             if controls is not None:
                 # The native owner already certifies every curved branch facet;

@@ -340,13 +340,16 @@ def mesh_cut_folds(gmsh: Any, generate: Callable[[], None], sizes_mm: Mapping[in
 
 
 def require_complete_surface_mesh(gmsh: Any) -> dict[str, Any]:
-    """Stop with a refusal when the mesh misses part of the CAD surface."""
+    """Stop with a refusal when the mesh misses part of the CAD surface.
+
+    Returns the build metadata to add: nothing, unless the check could not run.
+    """
 
     try:
         report = measure_surface_coverage(gmsh)
     except Exception as exc:  # noqa: BLE001 - a failed measurement proves nothing
         logger.warning("[hornlab-mesher] mesh completeness could not be checked: %s: %s", type(exc).__name__, exc)
-        return {"available": False, "failure": type(exc).__name__}
+        return {"surface_coverage": {"available": False, "failure": type(exc).__name__}}
     if report["uncovered"]:
         worst = max(report["uncovered"], key=lambda entry: entry["gap_mm"])
         x, y, z = worst["point_mm"]
@@ -362,4 +365,4 @@ def require_complete_surface_mesh(gmsh: Any) -> dict[str, Any]:
                 f"({x:.4g}, {y:.4g}, {z:.4g}) mm"
             ),
         )
-    return {"sample_count": report["sample_count"]}
+    return {}
