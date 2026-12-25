@@ -198,8 +198,10 @@ def test_guide_points_get_their_own_numbers_beside_gmsh_patches(tmp_path):
 def test_a_failed_repair_keeps_the_first_mesh(tmp_path, monkeypatch, caplog):
     import gmsh
 
+    # A full model: on macOS a quarter model already fails its symmetry check
+    # without guide points, so there is no first mesh to go back to.
     config = {'formula': 'R-OSSE', 'mode': 'bare', 'profile': CUT_LIP,
-              'mesh': {'quadrants': 1, 'wallThickness': 0, 'throatResolution': 8, 'mouthResolution': 24,
+              'mesh': {'quadrants': 1234, 'wallThickness': 0, 'throatResolution': 8, 'mouthResolution': 22,
                        'rearResolution': 25}}
     with monkeypatch.context() as patch:
         patch.setattr(surface_coverage, 'mesh_cut_folds', lambda gmsh, generate, sizes: 0)
