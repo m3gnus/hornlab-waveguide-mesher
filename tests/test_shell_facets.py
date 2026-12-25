@@ -339,12 +339,12 @@ def test_a_wall_that_meets_a_folded_mouth_says_so_and_its_remedies_work(tmp_path
 
     path = tmp_path/'horn.msh'
     with pytest.raises(UserRefusal) as refusal:
-        build_from_config(_folded(20), path)
+        build_from_config(_folded(26), path)
     assert f'{refusal.value.user_message} {refusal.value.next_step}' == FOLD_TEXT
     assert 'CAD bore and shell nearly touch or cross' in str(refusal.value)
     assert not path.exists()
     assert build_from_config(_folded(0) | {'mode': 'bare'}, path).n_triangles > 0
-    assert build_from_config(_folded(20, tmax=.8), path).n_triangles > 0
+    assert build_from_config(_folded(26, tmax=.8), path).n_triangles > 0
 
 
 def test_other_wall_crossings_keep_their_message_and_only_useful_advice(monkeypatch):
