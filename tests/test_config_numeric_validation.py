@@ -7,6 +7,9 @@ import pytest
 from hornlab_mesher.config_builder import build_geometry_params
 from hornlab_mesher.config_parser import ConfigError, parse_text_config
 
+#: A design saved before fresh imports followed ATH's own reading of the text.
+SAVED = "; Waveguide Generator geometry-interpretation: ath-2026-09a-v4\n"
+
 
 def _diameter_config(value: str, form: str) -> str:
     if form == "flat":
@@ -24,13 +27,13 @@ def test_supplied_invalid_diameter_fails_before_geometry_defaults(value: str, fo
     if with_radius:
         text = text.replace("Throat.Diameter", "r0 = 18\nThroat.Diameter")
     with pytest.raises(ConfigError, match=r"Throat\.Diameter.*positive finite number"):
-        parse_text_config(text)
+        parse_text_config(SAVED + text)
 
 
 @pytest.mark.parametrize("form", ["flat", "osse", "rosse"])
 @pytest.mark.parametrize("value", ["50.8", "5.08e1"])
 def test_numeric_diameter_sets_the_requested_throat_radius(value: str, form: str) -> None:
-    config = parse_text_config(_diameter_config(value, form))
+    config = parse_text_config(SAVED + _diameter_config(value, form))
     params, _, _ = build_geometry_params(config)
     assert params["r0"] == pytest.approx(25.4)
 
@@ -38,6 +41,6 @@ def test_numeric_diameter_sets_the_requested_throat_radius(value: str, form: str
 @pytest.mark.parametrize("form", ["flat", "osse", "rosse"])
 def test_explicit_radius_keeps_precedence_over_diameter(form: str) -> None:
     text = _diameter_config("50.8", form).replace("Throat.Diameter", "r0 = 18\nThroat.Diameter")
-    config = parse_text_config(text)
+    config = parse_text_config(SAVED + text)
     params, _, _ = build_geometry_params(config)
     assert params["r0"] == pytest.approx(18)

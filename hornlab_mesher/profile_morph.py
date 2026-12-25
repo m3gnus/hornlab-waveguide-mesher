@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .errors import control_refusal
+from .errors import ath_refusal, control_refusal
 
 import math
 from typing import Any, Callable, Literal, Mapping, NamedTuple
@@ -8,7 +8,10 @@ from typing import Any, Callable, Literal, Mapping, NamedTuple
 import numpy as np
 
 from .profile_common import _is_true, _osse_radius, _parse_number_list, eval_param, _normalise_formula
-from .text_import import uses_current_ath_axial_sampling, uses_text_import_geometry, uses_v2_text_import_geometry
+from .text_import import (
+    uses_current_ath_axial_sampling, uses_text_import_geometry, uses_v2_text_import_geometry,
+    uses_v5_text_import_geometry,
+)
 
 # ATH V2026-09a clamps these morph inputs, with a warning, before building.
 ATH_MIN_MORPH_RATE = 1.01
@@ -49,6 +52,9 @@ def _guiding_curve_target_radius(p: float, params: Mapping[str, Any]) -> float:
     if curve_type != 2:
         raise ValueError(f"unsupported GCurve type {curve_type}")
 
+    if uses_v5_text_import_geometry(params):
+        return _ath_superformula_radius(p, rotation, width / 2.0, aspect, params)
+
     sf = _parse_number_list(params.get("gcurveSf", params.get("gcurveSF")))
     if 1 < len(sf) < 6:
         # A 2-5 value list is a truncated superformula and used to fall back to
@@ -77,6 +83,39 @@ def _guiding_curve_target_radius(p: float, params: Mapping[str, Any]) -> float:
     sx = width / 2.0
     sy = sx * aspect
     return math.hypot(r_norm * cos_p * sx, r_norm * sin_p * sy)
+
+
+def _ath_superformula_radius(
+    p: float, rotation: float, half_width: float, aspect: float, params: Mapping[str, Any]
+) -> float:
+    """Guiding curve 2 as ATH builds it, in V2025-06 and V2026-09a alike.
+
+    ``GCurve.Width`` is the width along the x axis after ``GCurve.Rot``: ATH
+    scales the superformula by the mean of its radii at 0 and 180 degrees.
+    The aspect ratio then acts on the fixed y axis, not on the turned one.
+    Every coefficient that is not given is 1. Twelve curves, each with a
+    rotation and an aspect ratio, agree with ATH within 1e-6 mm.
+    """
+    listed = _parse_number_list(params.get("gcurveSf", params.get("gcurveSF")))
+    if len(listed) == 6:
+        sf_a, sf_b, sf_m1, sf_n1, sf_n2, sf_n3 = listed
+        sf_m2 = sf_m1
+    else:
+        sf_a, sf_b, sf_m1, sf_m2, sf_n1, sf_n2, sf_n3 = (
+            eval_param(params.get(f"gcurveSf{name}"), p, 1.0) for name in ("A", "B", "M1", "M2", "N1", "N2", "N3"))
+
+    def radius(angle: float) -> float:
+        return (abs(math.cos(sf_m1 * angle / 4.0) / sf_a) ** sf_n2
+                + abs(math.sin(sf_m2 * angle / 4.0) / sf_b) ** sf_n3) ** (-1.0 / sf_n1)
+
+    try:
+        axis = 0.5 * (radius(-rotation) + radius(math.pi - rotation))
+        target = radius(p - rotation) / axis * half_width * math.hypot(math.cos(p), aspect * math.sin(p))
+    except (ArithmeticError, ValueError):
+        target = math.nan
+    if not math.isfinite(target):
+        raise ath_refusal("GCurve.SF gives no finite curve")
+    return target
 
 
 _COVERAGE_ANGLE_MIN = 0.5
@@ -545,6 +584,9 @@ def _ath_no_shrink_half_dimensions(
     A radial inward move contributes a separate x/y deficit. ATH adds twice
     each largest positive deficit to that target half-size, then resamples.
     Even a requested axis larger than its raw extent can therefore grow.
+    It looks for the x deficit where x is positive and for the y deficit where
+    y is positive, and enlarges nothing without an x deficit. Versions before V5
+    searched the whole mouth.
     """
     target = np.asarray([
         _morph_target_radius_at_angle(
@@ -553,8 +595,15 @@ def _ath_no_shrink_half_dimensions(
         ) for phi, radius in zip(angles, raw_mouth)
     ])
     deficit = raw_mouth - target
-    dx = max(0.0, float(np.max(deficit * np.abs(np.cos(angles)))))
-    dy = max(0.0, float(np.max(deficit * np.abs(np.sin(angles)))))
+    along_x, along_y = np.cos(angles), np.sin(angles)
+    if uses_v5_text_import_geometry(params):
+        deficit = np.maximum(deficit, 0.0)
+    else:
+        along_x, along_y = np.abs(along_x), np.abs(along_y)
+    dx = max(0.0, float(np.max(deficit * along_x)))
+    dy = max(0.0, float(np.max(deficit * along_y)))
+    if uses_v5_text_import_geometry(params) and dx == 0.0:
+        dy = 0.0  # a mouth too small only at x <= 0 keeps its target
     return half_width + 2.0 * dx, half_height + 2.0 * dy
 
 
@@ -804,6 +853,7 @@ def _rounded_rect_quadrant_layout(
     half_height: float,
     corner_radius: float,
     ath_corner_segments: int | None = None,
+    ath_exact_sides: bool = False,
 ) -> _RoundedRectQuadrantLayout | None:
     """Resolve the quadrant interval budget, or ``None`` for a uniform quadrant.
 
@@ -816,6 +866,8 @@ def _rounded_rect_quadrant_layout(
     in .5 rounds up, also when symmetric spans leave it a rounding error short (GridExport probes: CornerSegments 0-4 give three, 5 four,
     8 seven, 12 eleven). Without it the arc keeps three intervals and the
     split rounds half to even, as native designs always have.
+    ``ath_exact_sides`` (new imports) also lets a very short side go without an
+    interval of its own, as ATH does, where two or more are left for the sides.
     """
 
     points_per_quadrant = max(1, int(points_per_quadrant))
@@ -856,6 +908,9 @@ def _rounded_rect_quadrant_layout(
             int(round(share)) if ath_corner_segments is None else int(math.floor(share + 0.5 + 1.0e-9)),
         )
         side2_segments = max(1, side_segments - side1_segments)
+        if ath_exact_sides and points_per_quadrant - arc_segments >= 2:
+            side1_segments = int(math.floor(share + 0.5 + 1.0e-9))
+            side2_segments = side_segments - side1_segments
     return _RoundedRectQuadrantLayout(
         theta1=theta1,
         theta2=theta2,
@@ -896,6 +951,7 @@ def _rounded_rect_quadrant_angles(
     *,
     arc_subdivision: int = 1,
     ath_current: bool = False,
+    ath_exact_sides: bool = False,
 ) -> np.ndarray:
     """First-quadrant azimuth samples for a rounded-rectangle morph target.
 
@@ -927,6 +983,7 @@ def _rounded_rect_quadrant_angles(
         half_height,
         corner_radius,
         ath_corner_segments=corner_segments if ath_current else None,
+        ath_exact_sides=ath_exact_sides,
     )
     if layout is None:
         return np.linspace(0.0, math.pi / 2.0, points_per_quadrant + 1, dtype=np.float64)
@@ -950,4 +1007,6 @@ def _rounded_rect_quadrant_angles(
         angles.append(math.atan2(cy + corner_radius * math.sin(corner_phi), cx + corner_radius * math.cos(corner_phi)))
     for i in range(1, side2_segments + 1):
         angles.append(theta2 + (math.pi / 2.0 - theta2) * i / side2_segments)
+    if ath_exact_sides and not side2_segments:
+        angles[-1] = math.pi / 2.0  # the quadrant ends on its axis
     return np.asarray(angles, dtype=np.float64)

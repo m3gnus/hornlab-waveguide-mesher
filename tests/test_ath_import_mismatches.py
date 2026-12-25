@@ -16,6 +16,9 @@ from hornlab_mesher.preview import build_preview_geometry, PreviewOptionsV1
 from hornlab_mesher.text_import import (TEXT_IMPORT_VERSION_KEY, TEXT_IMPORT_V1, TEXT_IMPORT_V2,
                                         TEXT_IMPORT_V3, TEXT_IMPORT_VERSION)
 
+#: A design saved before fresh imports followed ATH's own reading of the text.
+SAVED = '; Waveguide Generator geometry-interpretation: ath-2026-09a-v4\n'
+
 FIXTURES = Path(__file__).parent / 'fixtures/ath_import/ath-v2026-09a'
 GRID_CASES = ['m3_rosse_nomorph', 'm4_enc', 'm5_osse_omit_a_s', 'm5_rosse_omit_all',
               'm6_var_wall', 'm7_rot_none', 'm7_rot_in', 'm7_rot_top', 'm7_rot_both', 'm10_ext_rot']
@@ -126,9 +129,9 @@ def test_rosse_rectangle_ath_builds_unmorphed_is_refused():
 
 
 @pytest.mark.parametrize('extra,terms,name', [
-    ('Rot = 3\n', {}, 'Rot'), ('Throat.Ext.Length = 8\n', {}, 'Throat.Ext.Length'),
+    ('Throat.Ext.Length = 8\n', {}, 'Throat.Ext.Length'),
     ('Slot.Length = 4\n', {}, 'Slot.Length'), ('', {'m': '0.85 + 0.0001*sin(p)^2'}, 'm'),
-    ('', {'q': '3.4\ntmax = 0.95'}, 'tmax'), ('', {'Morph.CornerRadius': 0}, 'Morph.CornerRadius = 0')])
+    ('', {'q': '3.4\ntmax = 0.95'}, 'tmax')])
 def test_rosse_rectangle_with_varying_depth_refuses_unproven_settings(extra, terms, name):
     with pytest.raises(UserRefusal, match='match with ATH has not been shown together with ') as refused:
         parse_text_config(_varying(extra, R='150 - 2*cos(p)^2', **terms))
@@ -159,22 +162,21 @@ def test_non_finite_rosse_rectangle_fails_instead_of_searching_forever(terms):
         _grid(parse_text_config(_varying(**terms)))
 
 
-def test_varying_depth_from_an_older_ath_version_is_refused():
-    echo = '; Ath version V2025-06\n'
-    with pytest.raises(ConfigError, match='V2025-06 or earlier'):
-        parse_text_config(echo + _varying(R='150 - 2*cos(p)^2'))
-    assert _grid(parse_text_config(echo + _varying())).size  # constant depth is unaffected
+def test_varying_depth_is_the_same_wall_in_either_ath_version():
+    # ATH V2025-06 and V2026-09a export the same R-OSSE rectangle.
+    text = _varying(R='150 - 2*cos(p)^2')
+    np.testing.assert_array_equal(_grid(parse_text_config('; Ath version V2025-06\n' + text)),
+                                  _grid(parse_text_config(text)))
 
 
-@pytest.mark.parametrize('line', ['Slot.Length = 4*cos(p)^2', 'Throat.Ext.Length = 8+cos(p)^2', 'Rot = 3*cos(p)'])
 @pytest.mark.parametrize('echo', ['', '; Ath version V2025-06\n'])
-def test_varying_prefix_or_rotation_on_a_constant_body_is_refused_at_import(line, echo):
+def test_varying_slot_on_a_constant_body_is_refused_at_import(echo):
     with pytest.raises(ConfigError, match='a match with ATH has not been shown'):
-        parse_text_config(echo + _varying(line + '\n'))
+        parse_text_config(echo + _varying('Slot.Length = 4*cos(p)^2\n'))
 
 
-def test_older_ath_design_edited_to_a_varying_depth_is_refused():
-    cfg = parse_text_config('; Ath version V2025-06\n' + _varying())
+def test_saved_older_ath_design_edited_to_a_varying_depth_is_refused():
+    cfg = parse_text_config(SAVED + '; Ath version V2025-06\n' + _varying())
     cfg['profile']['R'] = '150 - 2*cos(p)^2'
     with pytest.raises(ConfigError, match='V2025-06 or earlier'):
         _grid(cfg)
@@ -372,7 +374,7 @@ def test_literal_osse_block_radius_is_accepted(literal):
 
 
 @pytest.mark.parametrize('expression', ['25.4/2', '(12.7)', '2*6.35', '20+4*cos(p)^2'])
-@pytest.mark.parametrize('prefix', ['', '; Waveguide Generator geometry-interpretation: ath-2026-09a-v2\n'])
+@pytest.mark.parametrize('prefix', [SAVED, '; Waveguide Generator geometry-interpretation: ath-2026-09a-v2\n'])
 def test_nonliteral_osse_block_radius_is_refused_by_name(expression, prefix):
     text = (FIXTURES / 'm7_rot_none.cfg').read_text().replace('r0 = 12.7', 'r0 = ' + expression)
     with pytest.raises(ConfigError, match=r'OSSE.r0.*literal number'):

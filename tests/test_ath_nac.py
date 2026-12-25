@@ -57,11 +57,14 @@ def test_native_angular_budget_is_preserved():
     assert build_point_grid_arrays(params)["inner_grid"].shape[0] == 26
 
 
-@pytest.mark.parametrize('rule,expected', [('ath-v2025-06', 100), ('ath-v2025-12+', 104)])
+@pytest.mark.parametrize('version,rule,expected', [
+    ('ath-2026-09a-v4', 'ath-v2025-06', 100), ('ath-2026-09a-v4', 'ath-v2025-12+', 104),
+    # Both ATH versions add the corner segments; new imports follow them.
+    ('ath-2026-09a-v5', 'ath-v2025-06', 104), ('ath-2026-09a-v5', 'ath-v2025-12+', 104)])
 @pytest.mark.parametrize('present', [False, True])
-def test_consumer_constructed_dictionary_carries_rule_and_nac(rule, expected, present):
-    from hornlab_mesher.text_import import TEXT_IMPORT_VERSION_KEY, TEXT_IMPORT_VERSION, ATH_AXIAL_RULE_KEY
-    cfg = {'formula': 'OSSE', TEXT_IMPORT_VERSION_KEY: TEXT_IMPORT_VERSION,
+def test_consumer_constructed_dictionary_carries_rule_and_nac(version, rule, expected, present):
+    from hornlab_mesher.text_import import TEXT_IMPORT_VERSION_KEY, ATH_AXIAL_RULE_KEY
+    cfg = {'formula': 'OSSE', TEXT_IMPORT_VERSION_KEY: version,
            ATH_AXIAL_RULE_KEY: rule, '_athNacPresent': present,
            'profile': {'L': 160, 'a': 40},
            'mesh': {'angularSegments': 100, 'cornerSegments': 4,

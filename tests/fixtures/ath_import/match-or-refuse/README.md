@@ -1,0 +1,22 @@
+# Walls ATH builds for texts that used to open differently
+
+Made-up horns. Each `.csv` is the wall ATH exported for the `.cfg` beside it
+(`GridExport`, profiles only, `x;y;z` in mm, one blank-line-separated block per
+profile). Texts with a V2025-06 echo, and `older_flat`, which has no profile
+block, were run in ATH V2025-06, the others in V2026-09a.
+
+| Case | What it pins |
+| --- | --- |
+| `steep_rosse` | The mouth-side radius of a steep R-OSSE is not stopped at zero. |
+| `older_flat`, `older_block` | OSSE rows of V2025-06, with and without a profile block. |
+| `rotated_osse_rectangle`, `varying_rotation_enlarged_mouth` | The morph comes before `Rot`; a varying `Rot` is read at the profile's final azimuth. |
+| `varying_length_extension` | The extension ends on one row although the length varies. ATH rounds the length, so this one agrees to 0.0005 mm. |
+| `slot_fixed_part_rosse` | `FixedPart` is measured on the bare body's depth, without the slot and whatever the rows are. |
+| `extension_morph_start` | No morph on the first body row behind an extension. |
+| `lopsided_osse_enlarged_mouth`, `lopsided_rosse_enlarged_mouth` | An enlarged OSSE mouth mirrors its first quadrant; R-OSSE keeps all its walls. |
+| `lopsided_osse_kept_mouth` | A mouth too small only on the negative x side is not enlarged. |
+| `wall_across_axis`, `older_wall_across_axis` | Radii pushed across the axis: positive in V2026-09a, negative in V2025-06. |
+| `short_side` | A side too short for an interval of its own gets none. |
+| `leading_numbers_and_limits` | Settings read as one leading number, and their limits. |
+| `superformula_list`, `superformula_members` | `GCurve.SF`, and 1 for a coefficient that is left out. |
+| `names_ath_passes_over` | Settings and a `Morph` block that ATH does not read. |

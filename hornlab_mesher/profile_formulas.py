@@ -14,7 +14,10 @@ from numpy.typing import NDArray
 from .freeform import build_freeform_geometry
 from .config_parser import ConfigError
 from .throat_stretch import canonical_stretch_params, stretch_coefficients, validate_stretch_composition
-from .text_import import uses_text_import_geometry, uses_v2_text_import_geometry, uses_v3_text_import_geometry, ath_throat_extension_segments
+from .text_import import (
+    ath_throat_extension_segments, uses_text_import_geometry, uses_v2_text_import_geometry,
+    uses_v3_text_import_geometry, uses_v5_text_import_geometry,
+)
 from .profile_common import (
     _DEFAULTS,
     _lossless_key_value,
@@ -480,8 +483,11 @@ def calculate_osse_curve(
     params: Mapping[str, Any],
     *,
     coverage_angle: float | None = None,
+    radial_step: NDArray[np.float64] | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """``calculate_osse`` over a whole axial station array at one azimuth.
+
+    ``radial_step`` (a morph) is added to the radius before the rotation.
 
     Returns ``(z, radius)`` arrays.  The scalar entry point stays the public
     single-point API and the differential oracle for this one; the grid
@@ -559,7 +565,7 @@ def calculate_osse_curve(
             )
 
     x = z
-    y = radius
+    y = radius if radial_step is None else radius + radial_step
     rot_deg = eval_param(params.get("rot"), p, 0.0)
     if math.isfinite(rot_deg) and rot_deg != 0.0:
         imported_extension = uses_v2_text_import_geometry(params) and ext_len > 0
@@ -702,6 +708,8 @@ class _RosseMainCoefficients(NamedTuple):
     c3: float
     s1: float
     s2: float
+    #: The mouth-side radius stops at zero. ATH has no such floor (V5 imports).
+    mouth_floor: float = 0.0
 
 
 def _rosse_main_coefficients(
@@ -732,6 +740,7 @@ def _rosse_main_coefficients(
         c3=math.tan(a) ** 2,
         s1=s1,
         s2=s2,
+        mouth_floor=-math.inf if uses_v5_text_import_geometry(params) else 0.0,
     )
 
 
@@ -782,16 +791,25 @@ def _rosse_axial(t: float, c: _RosseMainCoefficients) -> float:
     return x
 
 
+def _rosse_axis_refusal() -> Exception:
+    return control_refusal(
+        "the R-OSSE wall crosses the axis", "Mouth coverage angle",
+        "Reduce Mouth coverage angle (a), or increase q in Profile.",
+        message="The R-OSSE wall crosses the horn's axis, because its coverage angle is too steep for this mouth.")
+
+
 def _calculate_rosse_main(
     t: float, p: float, params: Mapping[str, Any]
 ) -> tuple[float, float]:
     c = _rosse_main_coefficients(p, params)
-    R, r0, k, q, m, r, b, L, c1, c2, c3, s1, s2 = c
+    R, r0, k, q, m, r, b, L, c1, c2, c3, s1, s2, mouth_floor = c
 
     x = _rosse_axial(t, c)
     throat_r = math.sqrt(c1 + c2 * L * t + c3 * (L * t) ** 2) + r0 * (1 - k)
-    mouth_r = max(0.0, R + L * (1 - math.sqrt(1 + c3 * (t - 1) ** 2)))
+    mouth_r = max(mouth_floor, R + L * (1 - math.sqrt(1 + c3 * (t - 1) ** 2)))
     y = (1 - t**q) * throat_r + (t**q) * mouth_r
+    if y < 0.0:
+        raise _rosse_axis_refusal()
     return _stretch_x(x, s1, s2), y
 
 
@@ -982,14 +1000,16 @@ def _rosse_main_curve(
     wide of it. ``tests/test_profile_vectorization.py`` pins that bound.
     """
 
-    R, r0, k, q, m, r, b, L, c1, c2, c3, s1, s2 = c
+    R, r0, k, q, m, r, b, L, c1, c2, c3, s1, s2, mouth_floor = c
 
     x = L * (math.sqrt(r**2 + m**2) - np.sqrt(r**2 + (t - m) ** 2))
     x += b * L * (math.sqrt(r**2 + (1 - m) ** 2) - math.sqrt(r**2 + m**2)) * (t**2)
     throat_r = np.sqrt(c1 + c2 * L * t + c3 * (L * t) ** 2) + r0 * (1 - k)
-    mouth_r = np.maximum(0.0, R + L * (1 - np.sqrt(1 + c3 * (t - 1) ** 2)))
+    mouth_r = np.maximum(mouth_floor, R + L * (1 - np.sqrt(1 + c3 * (t - 1) ** 2)))
     t_q = t**q
     y = (1 - t_q) * throat_r + t_q * mouth_r
+    if np.any(y < 0.0):
+        raise _rosse_axis_refusal()
     return _stretch_x_curve(x, s1, s2), y
 
 
@@ -1119,9 +1139,11 @@ def calculate_rosse(
 
 
 def calculate_rosse_curve(
-    t_values: Any, p: float, params: Mapping[str, Any]
+    t_values: Any, p: float, params: Mapping[str, Any], *, radial_step: NDArray[np.float64] | None = None
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """``calculate_rosse`` over a whole axial station array at one azimuth.
+
+    ``radial_step`` (a morph) is added to the radius before the rotation.
 
     Returns ``(z, radius)`` arrays.  The scalar entry point stays the public
     single-point API and the differential oracle for this one; the grid
@@ -1149,6 +1171,8 @@ def calculate_rosse_curve(
     if ext_len <= 0.0 and slot_len <= 0.0:
         x, y = _rosse_main_curve(t, _rosse_main_coefficients(p, params))
         x = x + layout.body_offset
+        if radial_step is not None:
+            y = y + radial_step
         return _rotate_meridian(x, y, rot, 0.0, r0_base) if rot != 0 else (x, y)
 
     full_length = layout.full_length
@@ -1197,6 +1221,8 @@ def calculate_rosse_curve(
             _verify_prefix_intersection(x[in_main][order], main_y[order], r0_base,
                                         ext_len, slot_len, ext_angle)
         y[in_main] = main_y
+    if radial_step is not None:
+        y = y + radial_step
     if rot != 0:
         x[in_main], y[in_main] = _rotate_meridian(x[in_main], y[in_main], rot, ext_len, r0_base)
     return x, y

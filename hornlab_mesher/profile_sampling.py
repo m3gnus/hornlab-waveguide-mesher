@@ -28,8 +28,8 @@ from .profile_common import (
 from .offset_envelope import (envelope_allowance_mm, exterior_outer_offset,
                               regularize_outer_offset)
 from .text_import import (uses_text_import_geometry, uses_current_ath_axial_sampling,
-                          uses_v2_text_import_geometry, uses_v3_text_import_geometry,
-                          uses_v4_text_import_geometry,
+                          uses_v2_text_import_geometry, uses_v3_text_import_geometry, uses_v5_text_import_geometry,
+                          uses_v4_text_import_geometry, uses_legacy_ath_rules,
                           ath_throat_extension_segments)
 from .throat_stretch import stretch_coefficients
 from .profile_formulas import (
@@ -39,6 +39,7 @@ from .profile_formulas import (
     calculate_rosse_curve,
     icw_meridian_points,
     lookup_profile_array,
+    _stretch_x,
     osse_coverage_angle,
     osse_length_config,
     rosse_axial_layout,
@@ -253,6 +254,7 @@ def _morph_angle_list(
             corner_segments,
             arc_subdivision=_morph_corner_arc_subdivision(params),
             ath_current=uses_current_ath_axial_sampling(params),
+            ath_exact_sides=uses_v5_text_import_geometry(params),
         )
     )
 
@@ -354,25 +356,29 @@ _ATH_T_9 = np.asarray(
 _ATH_OSSE_ZMAP_BEZIER = ((0.5, 0.1), (0.5, 0.95))
 
 
-def _ath_osse_import_zmap(n_length: int) -> np.ndarray:
+def _ath_osse_import_zmap(n_length: int, *, legacy: bool = False) -> np.ndarray:
     """V2025-12+ default: first 0.001-parameter step reaching each abscissa.
 
     Independent 160/260 mm exports recover exact parameter multiples of
     0.001 with controls (0.5, 0.1), (0.5, 0.92). Dense inversion of the
     historical fitted curve misses stations by millimetres. Keep that older
     map for native callers explicitly requesting ATH sampling.
+
+    ``legacy`` is V2025-06 and earlier: the same steps with (0.5, 0.95) for the
+    second control. It gives that build's exported rows at every count tried
+    (8 to 200 segments).
     """
-    return _ath_import_zmap(n_length, "OSSE")
+    return _ath_import_zmap(n_length, "OSSE", legacy=legacy)
 
 
-def _ath_import_zmap(n_length: int, formula: str) -> np.ndarray:
+def _ath_import_zmap(n_length: int, formula: str, *, legacy: bool = False) -> np.ndarray:
     """Current imported cubic maps, quantized before abscissa inversion.
 
     R-OSSE uses controls (.26,.15), (.46,.49). Interpolating the old
     20-segment table moves off-budget stations by more than .1 mm.
     """
     x1, y1, x2, y2 = ((.78, .45, 1.38, 1.47) if formula == "R-OSSE"
-                       else (1.5, .3, 1.5, 2.76))
+                       else (1.5, .3, 1.5, 2.85 if legacy else 2.76))
     s = np.arange(1001, dtype=np.float64) / 1000.0
     one_minus = 1.0 - s
     x = x1 * s * one_minus**2 + x2 * s**2 * one_minus + s**3
@@ -565,7 +571,7 @@ def _axial_sample_map(n_length: int, params: Mapping[str, Any]) -> tuple[np.ndar
     if mode == "ath-default-zmap":
         formula = _normalise_formula(params.get("type", "OSSE"))
         if formula == "OSSE" and uses_current_ath_axial_sampling(params):
-            return _ath_osse_import_zmap(n_length), mode
+            return _ath_osse_import_zmap(n_length, legacy=uses_legacy_ath_rules(params)), mode
         if formula == "R-OSSE" and uses_v3_text_import_geometry(params) and uses_current_ath_axial_sampling(params):
             return _ath_import_zmap(n_length, formula), mode
         return _ath_default_zmap(n_length, formula), mode
@@ -958,6 +964,28 @@ def _lookup_curve(
     return [(float(z), float(r)) for z, r in zip(z_at_t, r_at_t)]
 
 
+def _extension_row_fraction(params: Mapping[str, Any], formula: str) -> float:
+    """Share of the rows that a fresh import's throat extension takes; 0 for none."""
+
+    if not uses_v5_text_import_geometry(params) or formula not in {"OSSE", "R-OSSE"}:
+        return 0.0
+    if formula == "OSSE":
+        _, total, extension, _ = osse_length_config(params, 0.0)
+    else:
+        layout = rosse_axial_layout(params, 0.0)
+        total, extension = layout.full_length, layout.ext_len
+    return extension / total if extension > 0.0 else 0.0
+
+
+def _anchored_rows(t_unit: np.ndarray, reference: float, fraction: float) -> np.ndarray:
+    """Move rows laid out for one meridian to another whose extension share differs."""
+
+    if fraction == reference:
+        return t_unit
+    return np.where(t_unit <= reference, t_unit * (fraction / reference),
+                    fraction + (t_unit - reference) * ((1.0 - fraction) / (1.0 - reference)))
+
+
 def _raw_radial_grid(
     params: Mapping[str, Any],
     angles: np.ndarray,
@@ -967,7 +995,9 @@ def _raw_radial_grid(
     exponent: float,
     aspect_ratio: float,
     n_length: int,
+    radial_steps: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, "_ThroatPrefix"]:
+    """Sample every meridian; ``radial_steps`` are added before it is rotated."""
     # The per-azimuth loop below ends in an R-OSSE branch, so any formula it
     # does not name would be evaluated as R-OSSE without a word.
     if formula not in {"OSSE", "R-OSSE", "ICW", "LOOKUP"}:
@@ -976,6 +1006,9 @@ def _raw_radial_grid(
     z_values = np.empty((len(angles), n_length + 1), dtype=np.float64)
     prefix_fraction = 0.0
     slot_end_fraction = 0.0
+    # ATH ends a throat extension on the same row at every azimuth, also when
+    # the length behind it varies.
+    row_fraction = _extension_row_fraction(params, formula)
     lookup_curve = _lookup_curve(params, t_unit_values) if formula == "LOOKUP" else None
     lookup_meridian = (
         np.asarray(lookup_curve, dtype=np.float64) if lookup_curve is not None else None
@@ -1006,8 +1039,15 @@ def _raw_radial_grid(
         # authored correspondence instead of evaluating a(p) at the new phi.
         mapping = np.asarray(angle_map, dtype=np.float64)
         evaluation_angles = np.interp(angles, mapping[:, 0], mapping[:, 1])
+    authored = params
+    # An enlarged mouth keeps its walls, but ATH reads a varying Rot at the
+    # azimuth where each wall ends up.
+    rotation_moves = (angle_map is not None and uses_v5_text_import_geometry(params)
+                      and not _is_static_number(params.get("rot")))
     for i, phi in enumerate(evaluation_angles):
         phi_value = float(phi)
+        if rotation_moves:
+            params = {**authored, "rot": eval_param(authored.get("rot"), float(angles[i]), 0.0)}
         scale = _superellipse_scale(phi_value, exponent, aspect_ratio)
         meridian_prefix = 0.0
         prefix_radius = None
@@ -1033,6 +1073,8 @@ def _raw_radial_grid(
             coverage_angle = osse_coverage_angle(params, phi_value)
             extra = _needs_prefix_station(t_unit_values, meridian_prefix, circular_section)
             stations = np.append(t_values, meridian_prefix) if extra else t_values
+            if row_fraction:
+                stations = _anchored_rows(stations, row_fraction, float(ext_len) / float(total))
             bulge = (
                 _osse_bulge_profile(np.append(t_unit_values, meridian_prefix))
                 if extra
@@ -1043,6 +1085,7 @@ def _raw_radial_grid(
                 phi_value,
                 params,
                 coverage_angle=coverage_angle,
+                radial_step=None if radial_steps is None else radial_steps[i],
             )
             curve_radius = curve_radius + h_bulge * bulge
         else:
@@ -1057,10 +1100,15 @@ def _raw_radial_grid(
                     (layout.ext_len + layout.slot_len) / layout.full_length,
                 )
             extra = _needs_prefix_station(t_unit_values, meridian_prefix, circular_section)
+            stations = np.append(t_values, meridian_prefix * layout.t_max) if extra else t_values
+            if row_fraction:
+                stations = layout.t_max * _anchored_rows(
+                    stations / layout.t_max, row_fraction, layout.ext_len / layout.full_length)
             curve_z, curve_radius = calculate_rosse_curve(
-                np.append(t_values, meridian_prefix * layout.t_max) if extra else t_values,
+                stations,
                 phi_value,
                 params,
+                radial_step=None if radial_steps is None else radial_steps[i],
             )
         if extra:
             prefix_radius = float(curve_radius[-1])
@@ -1076,7 +1124,7 @@ def _raw_radial_grid(
             )
         )
         z_values[i] = curve_z
-    return raw_radials, z_values, _ThroatPrefix(prefix_fraction, slot_end_fraction)
+    return raw_radials, z_values, _ThroatPrefix(row_fraction or prefix_fraction, slot_end_fraction)
 
 
 def _use_rectangle_mouth_prepass(
@@ -1189,7 +1237,10 @@ def _morph_schedule(
         index = max(1, index)
     if e > 0.0:
         # Never inside the extension, even for a negative FixedPart.
-        index = max(index, min(last, int(np.searchsorted(unit_progress, -1.0e-12, side="left"))))
+        first = int(np.searchsorted(unit_progress, -1.0e-12, side="left"))
+        if uses_v5_text_import_geometry(params):
+            first += 1  # ATH reserves the first segment behind the extension too.
+        index = max(index, min(last, first))
     slot_end = float(throat_prefix.slot_end_fraction)
     keeps_slot = _is_true(params.get(MORPH_KEEPS_SLOT_KEY, True))
     if keeps_slot and slot_end > e + 1.0e-15:
@@ -1311,6 +1362,24 @@ def _require_ath_rosse_rectangle(params: Mapping[str, Any]) -> None:
             plain_reason=reason.format(", ".join(words for _name, words in unproven)))
 
 
+def _require_ath_osse_morph(params: Mapping[str, Any]) -> None:
+    """Refuse a morphed OSSE whose length varies: ATH warns and builds no morph.
+
+    Unlike R-OSSE it does so for any variation, and for a Circle as well.
+    """
+
+    try:
+        lengths = [osse_length_config(params, p)[1] for p in _ROSSE_DEPTH_AZIMUTHS]
+    except (ArithmeticError, ValueError):
+        return  # reported by the build itself
+    if not _depth_is_constant(lengths):
+        raise UserRefusal(
+            "ATH text",
+            f"This OSSE morph cannot be built as ATH builds it. The horn length changes from about {min(lengths):.6g} "
+            f"to {max(lengths):.6g} mm around the mouth, and ATH builds no morph unless it is the same everywhere.",
+            "Use one number for “L” and “Slot.Length”, or remove “Morph.TargetShape”, then try again.")
+
+
 def _ath_builds_rosse_morph(params: Mapping[str, Any], z_values: np.ndarray) -> bool:
     """Whether this imported R-OSSE grid takes ATH V2026-09a's morph.
 
@@ -1353,9 +1422,11 @@ def validate_ath_rosse_rectangle_import(params: Mapping[str, Any]) -> None:
     # Judge the whole circle; fall back to the authored part when only that
     # part of the horn can be evaluated.
     grid = None
+    # Fresh imports are rotated after the morph, which sees the horn as it was.
+    body = {**params, "rot": 0.0} if uses_v5_text_import_geometry(params) else params
     for quadrants in (1234, params.get("quadrants", 1234)):
         try:
-            grid = build_point_grid_arrays({**params, "wallThickness": 0.0, "scale": 1.0, "quadrants": quadrants})
+            grid = build_point_grid_arrays({**body, "wallThickness": 0.0, "scale": 1.0, "quadrants": quadrants})
             break
         except (ArithmeticError, ValueError) as exc:
             if isinstance(exc, UserRefusal) and exc.field == "ATH text":
@@ -1384,8 +1455,8 @@ def validate_ath_rosse_rectangle_import(params: Mapping[str, Any]) -> None:
     factor = float(params.get("athAxialScale", 1.0))
     starts = set()
     for row, phi in zip(z, grid["angle_list"]):
-        candidates = [row.max()]
-        if np.argmax(row) < len(row) - 1:  # the rows straddle the true maximum
+        candidates = [] if uses_v5_text_import_geometry(params) else [row.max()]
+        if uses_v5_text_import_geometry(params) or np.argmax(row) < len(row) - 1:  # the rows straddle the true maximum
             candidates.append(ath_rosse_search_depth(params, float(phi)) * factor)
         # ATH's own tie-break is unknown: it split at 0.0002 from the limit.
         for depth in candidates:
@@ -1396,6 +1467,27 @@ def validate_ath_rosse_rectangle_import(params: Mapping[str, Any]) -> None:
             "Its depth changes around the mouth, and the start of the morph falls between two mesh rows, "
             "where a match with ATH has not been shown.",
             "Change “Morph.FixedPart” or “Mesh.LengthSegments” slightly, then try again.")
+
+
+def validate_ath_automatic_corner_import(params: Mapping[str, Any]) -> None:
+    """Refuse, at import, a corner that does not fit the size ATH takes from a small mouth.
+
+    A size that the file gives is judged on the text.
+    """
+
+    if _morph_target_shape(params, 0.0) != 1 or all(
+            eval_param(params.get(key), 0.0, 0.0) > 0.0 for key in ("morphWidth", "morphHeight")):
+        return
+    try:
+        grid = build_point_grid_arrays({**params, "wallThickness": 0.0, "scale": 1.0, "rot": 0.0, "quadrants": 1234})
+    except (ArithmeticError, ValueError):
+        return  # not this check's concern; the build reports it
+    corner = eval_param(params.get("morphCorner"), 0.0, 0.0)
+    half = float(np.min(np.max(np.abs(np.asarray(grid["inner_grid"])[:, -1, :2]), axis=0)))
+    if corner > half + 1.0e-9:
+        from .ath_text_values import oversized_corner_refusal
+
+        raise oversized_corner_refusal(corner, f"the {2.0 * half:.4g} mm mouth", 2.0 * half)
 
 
 def _ath_rosse_morph_factors(
@@ -1439,8 +1531,16 @@ def _ath_rosse_morph_factors(
         # A circle target ignores Morph.FixedPart on R-OSSE (it does not on OSSE).
         index = max(1, int(np.flatnonzero(z >= 0.0)[0]))
     else:
-        reached = np.flatnonzero(z / np.max(z) >= ath_morph_fixed_part(params, 0.0))
+        # ATH measures on the depth it finds for the bare body: a slot moves the
+        # rows but is no part of it, and neither is the choice of rows.
+        depth = (_stretch_x(ath_rosse_search_depth(params, phi), *stretch_coefficients(params))
+                 if uses_v5_text_import_geometry(params) else np.max(z))
+        reached = np.flatnonzero(z / depth >= ath_morph_fixed_part(params, 0.0))
         index = max(1, int(reached[0])) if reached.size else last
+    if uses_v5_text_import_geometry(params) and start_index is None and pinned is None:
+        # Nor does it start on the first row behind a throat extension.
+        behind = np.asarray(t_unit_values, dtype=np.float64) - _extension_row_fraction(params, "R-OSSE")
+        index = max(index, min(last, int(np.searchsorted(behind, -1.0e-12)) + 1))
     progress = z / z[-1]
     start = float(progress[index])
     if index == last or start == 1.0:
@@ -2122,6 +2222,8 @@ def build_point_grid_arrays(
     ):
         raise ValueError(GCURVE_CROSS_SECTION_CONFLICT)
     phi_grid: np.ndarray | None = None
+    body_params = params
+    rotated_last = False
     mouth_prepass = False
     if adapter is not None:
         angles, full_circle = _angle_list(params)
@@ -2216,8 +2318,15 @@ def build_point_grid_arrays(
         n_length = len(t_unit_values) - 1
         t_values = t_unit_values * t_max
         mouth_prepass = _use_rectangle_mouth_prepass(params, formula, exponent, aspect_ratio)
+        if (uses_v5_text_import_geometry(params) and params.get("rot", 0) != 0
+                and _morph_active(params, 0.0)):
+            # ATH morphs the horn first and rotates it afterwards.
+            body_params = {**params, "rot": 0.0}
+            rotated_last = True
+        if formula == "OSSE" and uses_v5_text_import_geometry(params) and _morph_active(params, 0.0):
+            _require_ath_osse_morph(params)
         raw_radials, z_values, throat_prefix = _raw_radial_grid(
-            params, angles,
+            body_params, angles,
             t_values[-1:] if mouth_prepass else t_values,
             t_unit_values[-1:] if mouth_prepass else t_unit_values,
             formula, exponent, aspect_ratio, 0 if mouth_prepass else n_length
@@ -2262,6 +2371,9 @@ def build_point_grid_arrays(
         # 40 mm default R-OSSE whenever the two angle lists differed.
         if morph_target == 1 and formula != "FREEFORM":
             source_angles = None
+            # Once ATH enlarges a mouth, it keeps the walls of the first
+            # quadrant and mirrors them into the other three.
+            mirrored = formula == "OSSE" and uses_v5_text_import_geometry(params)
             while True:
                 new_angles, full_circle = _angle_list(
                     params,
@@ -2273,10 +2385,12 @@ def build_point_grid_arrays(
                     angles_changed = (not np.array_equal(new_angles, angles) if ath_no_shrink
                                       else not np.allclose(new_angles, angles))
                 if angles_changed:
+                    if len(new_angles) != len(angles):
+                        source_angles = None  # no wall-by-wall match with the first list
                     angles = new_angles
                     if source_angles is None and not mouth_prepass:
                         raw_radials, z_values, throat_prefix = _raw_radial_grid(
-                            params, angles, t_values, t_unit_values, formula, exponent, aspect_ratio, n_length
+                            body_params, angles, t_values, t_unit_values, formula, exponent, aspect_ratio, n_length
                         )
                 if not ath_no_shrink or fixed_dimensions is not None:
                     break
@@ -2287,19 +2401,26 @@ def build_point_grid_arrays(
                     break
                 if source_angles is None:
                     source_angles = angles.copy()
+                    if mirrored:
+                        source_angles = np.arctan2(np.abs(np.sin(angles)), np.abs(np.cos(angles)))
+                        raw_radials, z_values, throat_prefix = _raw_radial_grid(
+                            {**body_params, ACOUSTIC_MORPH_ANGLE_MAP_KEY: np.column_stack((angles, source_angles))},
+                            angles, t_values, t_unit_values, formula, exponent, aspect_ratio, n_length
+                        )
                 resolved_half_width, resolved_half_height = width, height
             if source_angles is not None:
                 final_angles = angles
+                turn = 0.0 if mirrored else math.tau
                 if full_circle:
                     final_angles = np.r_[angles[-1]-math.tau, angles, angles[0]+math.tau]
-                    source_angles = np.r_[source_angles[-1]-math.tau, source_angles, source_angles[0]+math.tau]
+                    source_angles = np.r_[source_angles[-1]-turn, source_angles, source_angles[0]+turn]
                 morph_angle_map = np.column_stack((final_angles, source_angles)).tolist()
 
     if mouth_prepass:
         # The mouth pass chose the layout only. Evaluate every final station
         # even when the chosen angles happen to equal the preliminary ones.
         raw_radials, z_values, throat_prefix = _raw_radial_grid(
-            params, angles, t_values, t_unit_values, formula, exponent, aspect_ratio, n_length
+            body_params, angles, t_values, t_unit_values, formula, exponent, aspect_ratio, n_length
         )
 
     morph_corner_arc_span = _morph_corner_arc_span(
@@ -2349,7 +2470,7 @@ def build_point_grid_arrays(
             morph_progress_start = morph_schedule.start
             ath_current = uses_current_ath_axial_sampling(params)
             ath_rosse_morph = (
-                formula == "R-OSSE" and _ath_builds_rosse_morph(params, z_values)
+                formula == "R-OSSE" and _ath_builds_rosse_morph(body_params, z_values)
             )
             # A start on the mouth station still moves the mouth onto the
             # target in ATH V2026-09a (FixedPart 0.99 on 20 segments).
@@ -2393,10 +2514,21 @@ def build_point_grid_arrays(
                     raw_radials[i, blended]
                     + (target_radius - mouth_radial) * factors[blended]
                 )
-                if ath_rosse_morph:
+                if ath_rosse_morph and not uses_v5_text_import_geometry(params):
                     # A start on the rollback gives negative factors that can
                     # cross the axis; ATH keeps the radius positive there.
                     radials[i, blended] = np.abs(radials[i, blended])
+        if rotated_last:
+            radials, z_values, _ = _raw_radial_grid(
+                params if morph_angle_map is None else {**params, ACOUSTIC_MORPH_ANGLE_MAP_KEY: morph_angle_map},
+                angles, t_values, t_unit_values, formula, exponent, aspect_ratio, n_length,
+                radial_steps=radials - raw_radials,
+            )
+        if (uses_v5_text_import_geometry(params) and not uses_legacy_ath_rules(params)
+                and _morph_active(params, 0.0)):
+            # A morph can push the wall across the axis. Current ATH writes
+            # those radii as positive; ATH V2025-06 leaves them negative.
+            radials = np.abs(radials)
         inner[:, :, 0] = radials * np.cos(angles)[:, None]
         inner[:, :, 1] = radials * np.sin(angles)[:, None]
         inner[:, :, 2] = z_values

@@ -8,8 +8,9 @@ TEXT_IMPORT_VERSION_KEY = "_textImportVersion"
 TEXT_IMPORT_V1 = "ath-2026-08c-v1"
 TEXT_IMPORT_V2 = "ath-2026-09a-v2"
 TEXT_IMPORT_V3 = "ath-2026-09a-v3"
-TEXT_IMPORT_VERSION = "ath-2026-09a-v4"
-TEXT_IMPORT_VERSIONS = (TEXT_IMPORT_V1, TEXT_IMPORT_V2, TEXT_IMPORT_V3, TEXT_IMPORT_VERSION)
+TEXT_IMPORT_V4 = "ath-2026-09a-v4"
+TEXT_IMPORT_VERSION = "ath-2026-09a-v5"
+TEXT_IMPORT_VERSIONS = (TEXT_IMPORT_V1, TEXT_IMPORT_V2, TEXT_IMPORT_V3, TEXT_IMPORT_V4, TEXT_IMPORT_VERSION)
 NATIVE_GEOMETRY_VERSION = "native-v1"
 GEOMETRY_STAMP_LABEL = "Waveguide Generator geometry-interpretation:"
 ATH_AXIAL_RULE_KEY = "_athAxialSamplingRule"
@@ -63,11 +64,13 @@ def ath_throat_extension_segments(values: Mapping[str, Any]) -> int:
     return int(count)
 
 
-def ath_axial_sampling_rule(content: str) -> tuple[str, str | None]:
+def ath_axial_sampling_rule(content: str, *, flat_form: bool = False) -> tuple[str, str | None]:
     """Interpret ATH's version echo in the leading comment header only.
 
     Month/suffix variants through June 2025 use the historical rule. Builds
     between June and December 2025 are unverified and use the current rule.
+    ``flat_form`` is a fresh import without a profile block: only the older
+    builds read that form, so it follows them when it names no version.
     """
     echo = re.compile(r"^[ \t]*;[ \t]*Ath version (V([0-9]{4})-(0[1-9]|1[0-2])[a-z]?)[ \t]*$", re.IGNORECASE)
     versions: dict[str, tuple[int, int]] = {}
@@ -80,14 +83,25 @@ def ath_axial_sampling_rule(content: str) -> tuple[str, str | None]:
     if len(versions) > 1:
         raise ValueError("conflicting ATH version echoes")
     version = next(iter(versions), None)
-    legacy = version is not None and versions[version] <= (2025, 6)
+    legacy = flat_form if version is None else versions[version] <= (2025, 6)
     return (ATH_AXIAL_LEGACY if legacy else ATH_AXIAL_CURRENT), version
 
 
 def uses_current_ath_axial_sampling(values: Mapping[str, Any]) -> bool:
-    """Only imported geometry can select either ATH axial interpretation."""
+    """Only imported geometry can select either ATH axial interpretation.
+
+    V5 applies the current rules to files of either age: ATH V2025-06 and
+    V2026-09a differ only in the OSSE row positions, which
+    ``uses_legacy_ath_rules`` selects.
+    """
     return (uses_v2_text_import_geometry(values)
-            and values.get(ATH_AXIAL_RULE_KEY, ATH_AXIAL_CURRENT) == ATH_AXIAL_CURRENT)
+            and (uses_v5_text_import_geometry(values)
+                 or values.get(ATH_AXIAL_RULE_KEY, ATH_AXIAL_CURRENT) == ATH_AXIAL_CURRENT))
+
+
+def uses_legacy_ath_rules(values: Mapping[str, Any]) -> bool:
+    """A V5 import that follows ATH V2025-06 and earlier (OSSE rows, negative radii)."""
+    return uses_v5_text_import_geometry(values) and values.get(ATH_AXIAL_RULE_KEY) == ATH_AXIAL_LEGACY
 
 
 def uses_v2_text_import_geometry(values: Mapping[str, Any]) -> bool:
@@ -99,11 +113,17 @@ def uses_v2_text_import_geometry(values: Mapping[str, Any]) -> bool:
 def uses_v3_text_import_geometry(values: Mapping[str, Any]) -> bool:
     """V3 and later select corrections that move previously saved V2 designs."""
     return (uses_text_import_geometry(values)
-            and values.get(TEXT_IMPORT_VERSION_KEY) in (TEXT_IMPORT_V3, TEXT_IMPORT_VERSION))
+            and values.get(TEXT_IMPORT_VERSION_KEY) in (TEXT_IMPORT_V3, TEXT_IMPORT_V4, TEXT_IMPORT_VERSION))
 
 
 def uses_v4_text_import_geometry(values: Mapping[str, Any]) -> bool:
-    """Only V4 selects corrections that move previously saved V3 designs."""
+    """V4 and later select corrections that move previously saved V3 designs."""
+    return (uses_text_import_geometry(values)
+            and values.get(TEXT_IMPORT_VERSION_KEY) in (TEXT_IMPORT_V4, TEXT_IMPORT_VERSION))
+
+
+def uses_v5_text_import_geometry(values: Mapping[str, Any]) -> bool:
+    """Only V5 selects corrections that move previously saved V4 designs."""
     return (uses_text_import_geometry(values)
             and values.get(TEXT_IMPORT_VERSION_KEY) == TEXT_IMPORT_VERSION)
 

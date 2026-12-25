@@ -10,6 +10,9 @@ from hornlab_mesher.config_parser import ConfigError, parse_text_config
 from hornlab_mesher.profile_sampling import build_point_grid_arrays
 from hornlab_mesher.text_import import ATH_AXIAL_RULE_KEY, ATH_AXIAL_CURRENT, ATH_AXIAL_LEGACY
 
+#: A design saved before fresh imports followed ATH's own reading of the text.
+SAVED = "; Waveguide Generator geometry-interpretation: ath-2026-09a-v4\n"
+
 
 FIXTURE = Path(__file__).parent / "fixtures/ath_import/ath-v2026-08c/osse-block-without-top-level-length.cfg"
 
@@ -29,7 +32,7 @@ def fixture_text():
 def test_echo_selects_imported_axial_grid(stamp, rule, caplog):
     header = f"; Ath version {stamp}\n" if stamp else ""
     with caplog.at_level(logging.INFO, logger="hornlab_mesher.config_parser"):
-        config = parse_text_config(header + fixture_text())
+        config = parse_text_config(SAVED + header + fixture_text())
     assert config[ATH_AXIAL_RULE_KEY] == rule
     assert rule in caplog.text
     params = build_geometry_params(config)[0]
@@ -44,9 +47,9 @@ def test_echo_selects_imported_axial_grid(stamp, rule, caplog):
 @pytest.mark.parametrize("stamp,legacy", [("V2025-06", True), ("V2026-09a", False), (None, False)])
 def test_zero_fixed_part_morph_start_follows_echo(stamp, legacy):
     header = f"; Ath version {stamp}\n" if stamp else ""
-    config = parse_text_config(header + fixture_text())
+    config = parse_text_config(SAVED + header + fixture_text())
     raw = build_point_grid_arrays(build_geometry_params(config)[0])["inner_grid"]
-    config = parse_text_config(header + fixture_text() + "Morph.TargetShape = 1\n"
+    config = parse_text_config(SAVED + header + fixture_text() + "Morph.TargetShape = 1\n"
                               "Morph.FixedPart = 0\nMorph.Rate = 1\n"
                               "Morph.TargetWidth = 500\nMorph.TargetHeight = 500\n")
     morphed = build_point_grid_arrays(build_geometry_params(config)[0])["inner_grid"]
@@ -89,7 +92,7 @@ def test_implicit_rectangle_uses_versioned_raw_ring(stamp, half_width, profiles)
              "Morph.CornerRadius = 10\nGCurve.Type = 2\nGCurve.Width = 200\n"
              "GCurve.SF.m1 = 4\nGCurve.SF.m2 = 4\nGCurve.SF.n1 = 1.5\n"
              "GCurve.SF.n2 = 7\nGCurve.SF.n3 = 2.5\n")
-    config = parse_text_config(f"; Ath version {stamp}\n" + text)
+    config = parse_text_config(SAVED + f"; Ath version {stamp}\n" + text)
     grid = build_point_grid_arrays(build_geometry_params(config)[0])["inner_grid"]
     # The older build adds the corner budget to the final ring; ATH V2026-09a
     # exports 80 profiles and a 132 mm half-width (GridExport of this config).

@@ -661,12 +661,14 @@ parsed source direction to apply axial motion.
 
 ## ATH Text Import Boundary
 
-Fresh external imports select `ath-2026-09a-v4`. Explicit saved v2 and v3 stamps
-and persisted v2 and v3 dictionaries keep their version without migration. V3 inherits
+Fresh external imports select `ath-2026-09a-v5`. Explicit saved v2 to v4 stamps
+and persisted v2 to v4 dictionaries keep their version without migration. V3 inherits
 the v2 defaults below, and enables the ATH transform/sampling corrections
 in [ATH import controls](ath-import-controls.md). V4 inherits v3 and adds ATH's
 rectangle morph on an R-OSSE whose depth varies slightly around the mouth, its
-automatic source cap and its sharp enclosure edge.
+automatic source cap and its sharp enclosure edge. V5 inherits v4 and either
+builds ATH's wall or refuses the file by the name of a setting; see
+[what v5 changes](text-import-geometry.md#v5-match-ath-or-refuse).
 Switching an existing design to a newer stamp is an explicit geometry change;
 loading it never switches the stamp.
 
@@ -674,7 +676,8 @@ V2 ATH V2026-09a import defaults differ from native authoring: OSSE `a=45`,
 `a0=0`, `s=0.5`; R-OSSE `R=200`, `a=40`, `a0=0`, `r=0.25`, `m=0.9`,
 `b=0.4`, `q=3.5`. OSSE-block `r0` must be a literal signed decimal number,
 optionally with an exponent. Non-literal values are refused by name because
-ATH reads only their leading number. R-OSSE expressions and saved v1/native text
+ATH reads only their leading number (v5 imports use that number, with a
+warning). R-OSSE expressions and saved v1/native text
 retain normal expression evaluation. V2 R-OSSE imports with an active morph
 follow the measured ATH V2026-09a construction. Saved v1 imports retain their earlier defaults,
 OSSE-block rotation precedence, left/top/right/bottom Spacing order, whole
@@ -724,6 +727,9 @@ Imported text mappings include:
   `Morph.AllowShrinkage` (which accepts ATH boolean literals). New imports
   refuse `Morph.TargetShape = 3`: ATH builds no morph for it.
 - Guiding curve: `GCurve.*`, `GCURVE.*`, `[GCurve]`, and `[GCURVE]`.
+- V5 imports read the morph and the guiding curve only from `Morph.<name>` and
+  `GCurve.<name>`, as ATH does. The block and upper-case spellings above are
+  ignored there with a warning; saved designs still use them.
 
 Names outside those two namespaces' ATH vocabularies — `Morph.Width`,
 `Morph.Height`, `GCurve.Distance` — are ignored with a warning naming the value
@@ -736,7 +742,7 @@ silently falls back to a default changes the mesh with nothing to show for it.
 - Enclosure: `Mesh.Enclosure.Depth`, `EdgeRadius`, `EdgeType`,
   `FrontResolution`, `BackResolution`, and `Spacing` as four comma-separated
   margins in +x,+y,-x,-y order under v2; saved v1/native CFGs keep
-  left/top/right/bottom order. Without `EdgeRadius` v4 imports get ATH's sharp
+  left/top/right/bottom order. Without `EdgeRadius` v4 and v5 imports get ATH's sharp
   edge; saved designs keep theirs. A new import without `Depth` gets ATH's box,
   from the mouth edge to 100 mm behind z = 0. It needs no other member in the
   `Mesh.Enclosure` block, but `ABEC.SimType = 2` when the block is empty. A

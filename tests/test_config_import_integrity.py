@@ -8,6 +8,9 @@ import pytest
 
 from hornlab_mesher.config_parser import ConfigError, parse_text_config
 
+#: A design saved before fresh imports followed ATH's own reading of the text.
+SAVED = "; Waveguide Generator geometry-interpretation: ath-2026-09a-v4\n"
+
 BASE = "Length = 60\nCoverage.Angle = 45\n"
 
 
@@ -108,7 +111,7 @@ def test_unselected_enabled_profile_still_validates_supplied_stretch(family: str
     other_dimension = "R" if other == "R-OSSE" else "L"
     text = f"{other} = {{\n{other_dimension} = 150\n}}\n{family} = {{\n{dimension} = 150\n{coefficient} = PlotLabel\n}}\n"
     with pytest.raises(ConfigError, match="throat stretch"):
-        parse_text_config(text)
+        parse_text_config(SAVED + text)
 
 
 def test_flat_disabled_source_subtree_matches_nested_block_and_reports(caplog) -> None:
@@ -131,4 +134,4 @@ def test_disabled_source_subtree_cannot_hide_enabled_contours() -> None:
 def test_enabled_nonprofile_section_keeps_supplied_stretch_validation(block: str) -> None:
     text = BASE + f"{block} = {{\ns1 = PlotLabel\n}}\n"
     with pytest.raises(ConfigError, match="throat stretch"):
-        parse_text_config(text)
+        parse_text_config(SAVED + text)

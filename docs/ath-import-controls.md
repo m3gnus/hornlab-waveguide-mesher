@@ -58,7 +58,7 @@ their existing behavior.
 
 ## Source and terminal validation
 
-New v4 imports always use ATH's rule for the automatic source cap: the sphere
+V4 and v5 imports always use ATH's rule for the automatic source cap: the sphere
 radius is the mean throat radius over the sine of the mean angle of the first
 authored wall chords after transformation. A narrowing throat turns the cap
 inward unless `Source.Curv` says otherwise. So the cap follows

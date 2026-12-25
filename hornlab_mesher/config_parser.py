@@ -14,7 +14,7 @@ from difflib import get_close_matches
 from pathlib import Path
 from typing import Any, Mapping
 from .throat_stretch import canonical_stretch_params, validate_stretch_composition, stretch_coefficients
-from .text_import import TEXT_IMPORT_VERSION_KEY, TEXT_IMPORT_VERSION, TEXT_IMPORT_V1, TEXT_IMPORT_V2, text_uses_import_geometry, text_geometry_version
+from .text_import import TEXT_IMPORT_VERSION_KEY, TEXT_IMPORT_VERSION, TEXT_IMPORT_V1, TEXT_IMPORT_V2, TEXT_IMPORT_V4, text_uses_import_geometry, text_geometry_version
 from .text_import import ATH_AXIAL_RULE_KEY, ATH_AXIAL_LEGACY, ath_axial_sampling_rule, ath_throat_extension_segments
 from .profile_common import eval_param
 
@@ -150,13 +150,6 @@ def _eval_constant_param(value: Any) -> float:
         if any(isinstance(node, ast.Name) and node.id == "p" for node in ast.walk(tree)):
             raise ath_refusal("azimuth-varying expression")
     return eval_param(value)
-
-
-def _is_constant(value: Any, expected: float) -> bool:
-    try:
-        return value is not None and _eval_constant_param(value) == expected
-    except (SyntaxError, TypeError, ValueError, ArithmeticError):
-        return False
 
 
 def ath_profile_members(declarations: Iterable[Mapping[str, str]]) -> dict[str, str]:
@@ -804,6 +797,12 @@ def parse_text_config(content: str) -> dict[str, Any]:
             else:
                 flat.pop(key)
             _report_ignored_ath_item(key, reason, value=value)
+        from .ath_text_values import read_ath_text_values
+
+        flat_form = not any(blocks.get(name) for name in _PROFILE_BLOCKS)
+        axial_rule, ath_version = ath_axial_sampling_rule(content, flat_form=flat_form)
+        for key, value, note in read_ath_text_values(flat, blocks, legacy=axial_rule == ATH_AXIAL_LEGACY):
+            logger.warning("[hornlab-mesher] %s = %s: %s", key, value, note)
     # Only previously refused, fresh ATH inputs may acquire this construction.
     # Saved/native readers retain their existing interpretation and refusals.
     throat_controls = (flat.pop("Throat.Ext.Ctrl", None)
@@ -1177,14 +1176,10 @@ def parse_text_config(content: str) -> dict[str, Any]:
         **blocks.get("MORPH", {}),
     }
     morph = mapped(morph_items, _MORPH_KEY_MAP)
-    if (imported_geometry and saved_geometry_version is None
-            and _is_constant(morph.get("morphTarget"), 3)):
-        # ATH V2026-09a builds the horn without a morph for this value.
-        raise ath_refusal("Morph.TargetShape = 3 is not supported: ATH knows 0 (none), 1 (rectangle) and "
-                          "2 (circle), and builds no morph for 3")
     if "morphTarget" in morph and imported_geometry:
-        # ATH default Morph.CornerRadius is 35, not 0 (Ath 4.8.2 User Guide 4.1.2).
-        morph.setdefault("morphCorner", 35)
+        from .ath_text_values import ATH_DEFAULT_CORNER_MM
+
+        morph.setdefault("morphCorner", ATH_DEFAULT_CORNER_MM)
         # ATH's effective Morph.FixedPart default is 0.2, not the 0 its user
         # guide documents: ath.exe V2025-06 builds a byte-identical grid with
         # the key absent and with ``Morph.FixedPart = 0.2``, and an explicit 0
@@ -1374,7 +1369,7 @@ def parse_text_config(content: str) -> dict[str, Any]:
     if gcurve:
         config["gcurve"] = gcurve
     if enclosure:
-        if config.get(TEXT_IMPORT_VERSION_KEY) == TEXT_IMPORT_VERSION:
+        if config.get(TEXT_IMPORT_VERSION_KEY) in (TEXT_IMPORT_V4, TEXT_IMPORT_VERSION):
             # ATH's box has sharp edges unless EdgeRadius is given.
             enclosure.setdefault("edge_mm", 0.0)
         if imported_geometry and saved_geometry_version is None and "Dim" not in enc_items:
@@ -1441,16 +1436,16 @@ def parse_text_config(content: str) -> dict[str, Any]:
     if active or trunc is not None:
         from .config_builder import build_geometry_params
         build_geometry_params(config)
-    if (imported_geometry and saved_geometry_version is None and formula == "R-OSSE"
-            and "morphTarget" in morph):
+    if imported_geometry and saved_geometry_version is None and "morphTarget" in morph:
         from .config_builder import build_geometry_params
-        from .profile_sampling import validate_ath_rosse_rectangle_import
+        from .profile_sampling import validate_ath_automatic_corner_import, validate_ath_rosse_rectangle_import
         try:
             params = build_geometry_params(config)[0]
         except (ArithmeticError, ValueError):
             params = None  # reported by the build, as before
         if params is not None:
             validate_ath_rosse_rectangle_import(params)
+            validate_ath_automatic_corner_import(params)
     if throat_controls is not None:
         from .adapter_controls import ath_import_config
         return ath_import_config(config, throat_controls, ath_version=ath_version)

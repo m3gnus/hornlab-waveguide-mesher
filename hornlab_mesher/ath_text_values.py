@@ -1,0 +1,364 @@
+"""How ATH reads the values of a text config, for a fresh import.
+
+ATH reads some settings as formulas and others as one leading number, limits
+several of them, and passes over names that belong to another form of the
+file. This module rewrites a fresh import to what ATH reads, so that the horn
+is ATH's, and refuses by name what cannot be read that way. Measured on
+exported walls of ATH V2026-09a, and of V2025-06 for the older form without a
+profile block.
+
+Saved designs must not pass through here: they keep the reading they had.
+"""
+
+from __future__ import annotations
+
+import ast
+import math
+import re
+from typing import Mapping, MutableMapping, NamedTuple
+
+from .errors import ath_refusal
+
+Note = tuple[str, str, str]
+
+#: ATH's rounded-rectangle corner when Morph.CornerRadius is left out (User Guide 4.1.2).
+ATH_DEFAULT_CORNER_MM = 35
+
+_LEADING_NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][+-]?\d+)?")
+
+
+class _Limits(NamedTuple):
+    low: float = -math.inf
+    high: float = math.inf
+
+
+#: Settings read as one leading number ("40+5" is 40, "x" is 0), with the
+#: limits ATH applies to it.
+_MORPH_NUMBERS = {
+    "Morph.TargetWidth": _Limits(0, 1000),
+    "Morph.TargetHeight": _Limits(0, 1000),
+    "Morph.CornerRadius": _Limits(1, 250),
+    "Morph.Rate": _Limits(1.01, 10),
+    "Morph.FixedPart": _Limits(0, 0.99),
+}
+_GCURVE_NUMBERS = {
+    "GCurve.Width": _Limits(),
+    "GCurve.AspectRatio": _Limits(),
+    "GCurve.Rot": _Limits(0, 360),
+    "GCurve.SE.n": _Limits(2, 40),
+}
+_SF_MEMBERS = ("a", "b", "m1", "m2", "n1", "n2", "n3")
+
+#: Settings read as a formula of p.
+_TOP_FORMULAS = ("Scale", "Scale.Z", "Rot", "Slot.Length", "Throat.Ext.Angle")
+_FLAT_FORMULAS = ("Length", "Coverage.Angle", "Throat.Angle", "OS.k", "Term.s", "Term.n", "Term.q", "s1", "s2")
+_BLOCK_FORMULAS = {
+    "OSSE": ("L", "a", "a0", "k", "s", "n", "q", "s1", "s2"),
+    "R-OSSE": ("R", "r0", "a", "a0", "k", "r", "m", "b", "q", "tmax", "s1", "s2"),
+}
+#: Names ATH knows in a formula. Ours has a few more; ATH stops at those.
+_FORMULA_NAMES = frozenset(
+    "p pi abs acos asin asinh atan atan2 atanh cbrt ceil copysign cos cosh deg erf erfc exp exp2 expm1 fdim "
+    "floor fma fmod gamma hypot ldexp lgamma log log10 log1p log2 logb max min nearbyint nextafter pow rad remainder "
+    "round scalbn sf sin sinh sqrt tan tanh trunc".split())
+
+_LONG_NAMES = ("Length", "Coverage.Angle", "Throat.Angle", "Throat.Diameter", "OS.k", "OS.h", "Term.s", "Term.n",
+               "Term.q", "Term.k")
+_SHORT_NAMES = ("L", "R", "r0", "a", "a0", "k", "s", "n", "q", "h", "r", "m", "b", "tmax")
+#: Horn settings this importer knows but ATH passes over in that place.
+_PASSED_OVER = {
+    "flat": ("OS.h", "Term.k", *_SHORT_NAMES),
+    "OSSE": (*_LONG_NAMES, "R", "h", "r", "m", "b", "tmax"),
+    "R-OSSE": (*_LONG_NAMES, "L", "h", "s", "n"),
+}
+_AZIMUTHS = tuple(math.radians(5 * i) for i in range(72))
+
+
+def _format(number: float) -> str:
+    return repr(int(number)) if number == int(number) and abs(number) < 1e15 else repr(number)
+
+
+def _leading_number(value: str) -> float:
+    match = _LEADING_NUMBER.match(value.strip().strip('"').strip())
+    return float(re.sub("[dD]", "e", match[0])) if match else 0.0
+
+
+def _is_plain(value: str) -> bool:
+    return _LEADING_NUMBER.fullmatch(value) is not None and "d" not in value.lower()
+
+
+def _formula_part(value: str) -> str:
+    """The part ATH evaluates: up to ``--`` or a comma outside parentheses."""
+    text = value.strip().strip('"').strip()
+    text = text.split("--", 1)[0]
+    depth = 0
+    for index, char in enumerate(text):
+        depth += (char == "(") - (char == ")")
+        if char == "," and depth == 0:
+            text = text[:index]
+            break
+    return text.strip()
+
+
+def _check_formula(name: str, value: str) -> None:
+    """Refuse a formula ATH stops at. Malformed ones keep their own refusal."""
+    if _is_plain(value) and not value.startswith("+"):
+        return
+    reason = None
+    try:
+        tree = ast.parse(value.replace("^", "**"), mode="eval")
+    except (SyntaxError, ValueError):
+        tree = None
+    if "**" in value:
+        reason = "it does not know **; write ^ for a power"
+    elif tree is not None:
+        # frexp and modf give two values; the formula reader says so.
+        unknown = sorted({node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+                         - _FORMULA_NAMES - {"frexp", "modf"})
+        if any(isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.UAdd) for node in ast.walk(tree)):
+            reason = "it does not accept a + sign in front of a number"
+        elif unknown:
+            reason = "it does not know " + ", ".join(unknown)
+    if not value:
+        reason = "it holds no number"
+    if reason:
+        raise ath_refusal(f"ATH cannot read {name} = {value}: {reason}")
+
+
+class _Reader:
+    def __init__(self) -> None:
+        self.notes: list[Note] = []
+
+    def drop(self, items: MutableMapping[str, str], key: str, note: str, *, name: str | None = None) -> None:
+        self.notes.append((name or key, items.pop(key), note))
+
+    def number(self, items: MutableMapping[str, str], key: str, limits: _Limits = _Limits(),
+               *, name: str | None = None) -> float:
+        name = name or key
+        written = items[key]
+        read = _leading_number(written)
+        used = min(max(read, limits.low), limits.high)
+        if used != read:
+            self.notes.append((name, written, f"ATH limits {name} and uses {_format(used)}. So does this import."))
+        elif not _is_plain(written.strip()):
+            if re.sub(r'["\s]', "", written) != _format(read):
+                self.notes.append((name, written, f"ATH reads only the number at the start of {name} and uses "
+                                                  f"{_format(used)}. So does this import."))
+        else:
+            return used
+        items[key] = _format(used)
+        return used
+
+    def formula(self, items: MutableMapping[str, str], key: str, *, name: str | None = None) -> None:
+        name = name or key
+        written = items[key]
+        read = _formula_part(written)
+        _check_formula(name, read)
+        if read != written:
+            if read != written.strip().strip('"').strip():
+                self.notes.append((name, written, f"ATH reads {name} up to -- or a comma and uses {read}. "
+                                                  "So does this import."))
+            items[key] = read
+
+    def switch(self, items: MutableMapping[str, str], key: str) -> None:
+        """ATH's yes is exactly 1, true or yes; everything else is no."""
+        written = items[key]
+        used = "1" if written.strip().strip('"').strip() in {"1", "true", "yes"} else "0"
+        if used == "0" and written.strip().lower() not in {"0", "no", "false", "off", ""}:
+            self.notes.append((key, written, f"ATH reads {key} = {written} as no. So does this import. "
+                                             "Write 1 for yes."))
+        items[key] = used
+
+
+def oversized_corner_refusal(corner: float, side_name: str, side: float, *, left_out: bool = False) -> Exception:
+    written = " (ATH's value when it is left out)" if left_out else ""
+    return ath_refusal(f"Morph.CornerRadius = {_format(corner)}{written} is more than half of {side_name}, so ATH's "
+                       f"corners overlap. Use at most {_format(math.floor(5 * side) / 10)}")
+
+
+def _choice(items: Mapping[str, str], key: str) -> int:
+    return int(_leading_number(items.get(key, "0")))
+
+
+def _read_morph(reader: _Reader, flat: MutableMapping[str, str]) -> None:
+    if "Morph.TargetShape" not in flat:
+        for key in [key for key in flat if key in _MORPH_NUMBERS or key == "Morph.AllowShrinkage"]:
+            reader.drop(flat, key, "ATH builds no morph without Morph.TargetShape.")
+        return
+    written, shape = flat["Morph.TargetShape"], _choice(flat, "Morph.TargetShape")
+    if shape not in {0, 1, 2} or (shape == 0 and _LEADING_NUMBER.match(written.strip().strip('"').strip()) is None):
+        raise ath_refusal(f"Morph.TargetShape = {written} is not supported: ATH knows 0 (none), 1 (rectangle) and "
+                          f"2 (circle), and builds no morph for {written or 'an empty value'}")
+    flat["Morph.TargetShape"] = str(shape)
+    if shape == 0:
+        return
+    for key, limits in _MORPH_NUMBERS.items():
+        if key in flat:
+            reader.number(flat, key, limits)
+    if "Morph.AllowShrinkage" in flat:
+        reader.switch(flat, "Morph.AllowShrinkage")
+    if shape == 1:
+        corner = _leading_number(flat.get("Morph.CornerRadius", str(ATH_DEFAULT_CORNER_MM)))
+        for key in ("Morph.TargetWidth", "Morph.TargetHeight"):
+            side = _leading_number(flat.get(key, "0"))
+            if 0 < side < 2 * corner:
+                raise oversized_corner_refusal(corner, f"{key} = {_format(side)}", side,
+                                               left_out="Morph.CornerRadius" not in flat)
+
+
+def _read_guiding_curve(reader: _Reader, flat: MutableMapping[str, str], formula: str) -> None:
+    keys = [key for key in flat if key.startswith("GCurve.")]
+    if not keys:
+        return
+    kind = _choice(flat, "GCurve.Type")
+    if kind not in {0, 1, 2}:
+        raise ath_refusal(f"GCurve.Type = {flat['GCurve.Type']} is not supported: ATH knows 0 (none), "
+                          "1 (superellipse) and 2 (superformula)")
+    if formula == "R-OSSE":
+        for key in keys:
+            reader.drop(flat, key, "ATH uses no guiding curve on an R-OSSE horn.")
+        return
+    if "GCurve.Type" in flat:
+        flat["GCurve.Type"] = str(kind)
+    if kind == 0:
+        return
+    for key, limits in _GCURVE_NUMBERS.items():
+        if key in flat:
+            reader.number(flat, key, limits)
+    for key in ("GCurve.Width", "GCurve.AspectRatio"):
+        if _leading_number(flat.get(key, "0" if key == "GCurve.Width" else "1")) <= 0:
+            raise ath_refusal(f"{key} must be above 0 while GCurve.Type is {kind}: ATH builds no horn without it")
+    if "GCurve.Dist" in flat:
+        reader.formula(flat, "GCurve.Dist")
+    if kind == 2:
+        _read_superformula(reader, flat)
+
+
+def _read_superformula(reader: _Reader, flat: MutableMapping[str, str]) -> None:
+    """State all seven coefficients: ATH's value for one that is left out is 1."""
+    written = flat.pop("GCurve.SF", None)
+    members = {name: f"GCurve.SF.{name}" for name in _SF_MEMBERS}
+    parts = (written or "").strip().strip('"').split(",")
+    if len(parts) == 6:
+        a, b, m, n1, n2, n3 = (_format(_leading_number(part)) for part in parts)
+        flat.update({members[name]: value for name, value in
+                     {"a": a, "b": b, "m1": m, "m2": m, "n1": n1, "n2": n2, "n3": n3}.items()})
+        return
+    if written is not None and any(_LEADING_NUMBER.match(part.strip()) and _leading_number(part) for part in parts):
+        reader.notes.append(("GCurve.SF", written, "ATH uses GCurve.SF only when it holds six numbers with commas "
+                                                   "between them. This list is not used."))
+    for key in members.values():
+        if key in flat:
+            reader.number(flat, key)
+        else:
+            flat[key] = "1"
+
+
+def _values(formula: str) -> list[float]:
+    """A formula around the horn; none when it cannot be evaluated everywhere."""
+    from .profile_common import eval_param
+
+    try:
+        return [eval_param(formula, p) for p in _AZIMUTHS]
+    except (ArithmeticError, ValueError):
+        return []  # its own refusal names the formula
+
+
+def _constant(items: MutableMapping[str, str], key: str, name: str, *, positive: bool = False) -> None:
+    """Work out a formula that must be one number here."""
+    values = _values(items[key]) if key in items else []
+    if not values:
+        return
+    if max(values) - min(values) > 1e-9:
+        raise ath_refusal(f"{name} = {items[key]} changes around the horn, and a match with ATH has not been shown "
+                          "for that; use one number")
+    if positive and not values[0] > 0:
+        raise ath_refusal(f"{name} = {items[key]} must be above 0")
+    if not _is_plain(items[key]):
+        items[key] = _format(values[0])
+
+
+def _read_newer_settings(reader: _Reader, flat: MutableMapping[str, str],
+                         block: tuple[str, MutableMapping[str, str]] | None) -> None:
+    """Settings that ATH V2025-06 passes over and later versions apply."""
+    if block is None:
+        if "Scale.Z" in flat:  # only the older versions read this form
+            reader.drop(flat, "Scale.Z", "ATH does not read Scale.Z in a file without a profile block, and this "
+                                         "import does not either.")
+        return
+    name, profile = block
+    stretched = all(any(value != 0.0 for value in _values(profile.get(key, "0"))) for key in ("s1", "s2"))
+    scaled = any(value != 1.0 for value in _values(flat.get("Scale.Z", "1")))
+    used = ([f"{name}.s1 and {name}.s2"] if stretched else []) + (["Scale.Z"] if scaled else [])
+    if used:
+        raise ath_refusal(f"{' and '.join(used)}: the file says that ATH V2025-06 or earlier wrote it. That version "
+                          "ignores this setting and later versions apply it, so the intended wall is not known. "
+                          "Remove the setting, or remove the version comment at the top of the file to apply it")
+
+
+def read_ath_text_values(
+    flat: MutableMapping[str, str], blocks: MutableMapping[str, MutableMapping[str, str]],
+    *, legacy: bool = False,
+) -> list[Note]:
+    """Rewrite a fresh import in place to ATH's reading, and say what changed.
+
+    ``legacy`` means that the file is one of ATH V2025-06 or earlier.
+
+    Each note is ``(setting, value as written, sentence)``. Applying this to
+    its own result changes nothing.
+    """
+    block = next((name for name in ("R-OSSE", "ROSSE", "OSSE") if blocks.get(name)), None)
+    formula = "R-OSSE" if block in {"R-OSSE", "ROSSE"} else "OSSE"
+    form = "flat" if block is None else formula
+    if block is None and not any(key in flat for key in ("Coverage.Angle", "Length", "Term.n")):
+        return []  # no horn profile; the reader refuses the file
+    reader = _Reader()
+
+    # ATH reads the morph and the guiding curve only from dotted names.
+    for prefix, names in (("Morph", ("Morph", "MORPH")), ("GCurve", ("GCurve", "GCURVE"))):
+        for name in names:
+            if any(not key.startswith("_") for key in blocks.get(name, {})):
+                reader.notes.append((name, "", f"ATH does not use the {name} = {{...}} block, and this import does not "
+                                               f"either. Write its settings as {prefix}.<name> = <value> to use them."))
+                del blocks[name]
+        for key in [key for key in flat if key.startswith(prefix.upper() + ".")]:
+            reader.drop(flat, key, f"ATH does not know {key}. Write {prefix}.{key.split('.', 1)[1]} to use it.")
+
+    profile = flat if block is None else blocks[block]
+    where = "in a file without a profile block" if block is None else f"inside the {block} block"
+    for key in _PASSED_OVER[form]:
+        if key in profile:
+            reader.drop(profile, key, f"ATH does not read {key} {where}, and this import does not either.",
+                        name=key if block is None else f"{block}.{key}")
+
+    if "Throat.Ext.Length" in flat:
+        reader.number(flat, "Throat.Ext.Length", _Limits(0, 1000))
+    radius_key = "Throat.Diameter" if block is None else "r0" if formula == "OSSE" else None
+    if radius_key in profile:
+        name = radius_key if block is None else f"{block}.{radius_key}"
+        start = _leading_number(profile[radius_key])
+        if start == 0 or (start < 0 and block is None):
+            raise ath_refusal(f"{name} = {profile[radius_key]} must start with a number above 0: ATH reads only the "
+                              "number at the start")
+        reader.number(profile, radius_key, _Limits(1) if block is None else _Limits(), name=name)
+    for key in _TOP_FORMULAS:
+        if key in flat:
+            reader.formula(flat, key)
+    for key in _FLAT_FORMULAS if block is None else _BLOCK_FORMULAS[formula]:
+        if key in profile:
+            reader.formula(profile, key, name=key if block is None else f"{block}.{key}")
+
+    if legacy:
+        _read_newer_settings(reader, flat, None if block is None else (block, profile))
+    _read_morph(reader, flat)
+    _read_guiding_curve(reader, flat, formula)
+    _constant(flat, "Scale", "Scale", positive=True)
+    _constant(flat, "Scale.Z", "Scale.Z", positive=True)
+    for key in ("s1", "s2"):
+        _constant(profile, key, key if block is None else f"{block}.{key}")
+    if formula == "R-OSSE":
+        _constant(profile, "tmax", f"{block}.tmax", positive=True)
+    elif min(_values(flat.get("Slot.Length", "0")), default=0.0) < 0:
+        raise ath_refusal(f"Slot.Length = {flat['Slot.Length']} is below 0, and a match with ATH has not been shown "
+                          "for that on an OSSE horn; use 0 or more")
+    return reader.notes

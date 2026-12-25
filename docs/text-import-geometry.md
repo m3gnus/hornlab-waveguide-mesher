@@ -1,8 +1,8 @@
 # Text import geometry
 
 `parse_text_config` retains the versioned `_textImportVersion` field. Its
-current value is `ath-2026-09a-v4`. The saved `ath-2026-09a-v2` and
-`ath-2026-09a-v3` values remain recognized and unchanged. JSON round trips and callers that copy the
+current value is `ath-2026-09a-v5`. The saved `ath-2026-09a-v2`,
+`ath-2026-09a-v3` and `ath-2026-09a-v4` values remain recognized and unchanged. JSON round trips and callers that copy the
 parsed config must preserve it: geometry normalization retains it in the
 profile parameter dictionary. An unknown version is refused rather than
 reinterpreted. The geometry stamp identifies this import contract; the ATH
@@ -15,19 +15,19 @@ contract and its bounded refusals.
 
 V3 alone selects the new R-OSSE station map, independently counted unrotated
 OSSE extension rows, axial override, R-OSSE rotation and transformed source
-curvature; v4 inherits them. V4 alone lets an R-OSSE Rectangle whose depth
+curvature; v4 inherits them. V4 lets an R-OSSE Rectangle whose depth
 varies around the mouth take ATH's morph (see the table below), fits every
 automatic source cap to the first wall chord, and leaves an enclosure without
-`EdgeRadius` sharp. An explicit v2
-or v3 stamp never upgrades itself, and keeps its exact values and arithmetic.
-Fresh unstamped external inputs are new imports and select v4; they are distinct
+`EdgeRadius` sharp; v5 inherits v4. An explicit v2,
+v3 or v4 stamp never upgrades itself, and keeps its exact values and arithmetic.
+Fresh unstamped external inputs are new imports and select v5; they are distinct
 from rebuilding a saved stamped design. An owner must deliberately choose a
 newer stamp before an existing design changes geometry.
 
 The direct CFG/CLI reader honors saved application comment stamps before
 discarding comments: `; Waveguide Generator geometry-interpretation: native-v1`
 selects native interpretation; `ath-2026-08c-v1`, `ath-2026-09a-v2`,
-`ath-2026-09a-v3` and `ath-2026-09a-v4` select their respective imported geometry contracts.
+`ath-2026-09a-v3`, `ath-2026-09a-v4` and `ath-2026-09a-v5` select their respective imported geometry contracts.
 Unknown or conflicting stamps are refused. Unstamped external CFGs select the
 import contract; historical `; Parameter config` or `; MWG config` headers
 select native interpretation, consistently with the application reader. An
@@ -91,7 +91,10 @@ blend. Morph progress uses the axial map before throat stretch, so stretch
 changes z while preserving the morphed x/y coordinates.
 
 An ATH echo line `; Ath version Vyyyy-mm[x]` in the leading comment header
-selects the axial interpretation at import: V2025-06 and older use the previous
+selects the axial interpretation at import. In v5 both ages of ATH share every
+rule but the OSSE station map and the sign of a radius that a morph pushes across
+the axis, and a file without a profile block counts as an old one, because only
+those versions read it. Up to v4: V2025-06 and older use the previous
 OSSE station map and morph start (zero fixed part can start at the throat).
 Their implicit rectangular morph dimensions use the raw ring before the corner
 budget. Unstamped text and V2025-12 or newer use the current rule above. Stamps strictly
@@ -100,6 +103,52 @@ rule is retained as a plain dictionary key and logged; native TOML/JSON keep
 their existing interpretation. Evidence: V2025-12 and V2026-09a produce byte-identical
 CORE and Solana grids, while all 23 archived configs echo V2025-06; the previous
 sampler reproduces the four affected archive parity cases.
+
+## V5: match ATH or refuse
+
+A v5 import gives ATH's wall, or is refused with a message that names the setting.
+`ath_text_values.py` first rewrites the text to what ATH reads; the grid then
+follows ATH's construction. All of it was measured on walls that ATH V2026-09a, or
+V2025-06 for the older form, exports for made-up horns.
+
+How ATH reads a value:
+
+- `Morph.TargetWidth`, `TargetHeight`, `CornerRadius`, `Rate`, `FixedPart`,
+  `GCurve.Width`, `AspectRatio`, `Rot`, `SE.n`, `SF.*`, `Throat.Ext.Length`,
+  `Throat.Diameter` and the OSSE block's `r0` are one leading number (`40+5` is
+  40), limited to ATH's range. Every other profile setting is a formula.
+- A formula ends at `--` or at a comma outside parentheses. `**`, a leading `+`
+  and names ATH does not know are refused.
+- A setting that belongs to the other form of the file, a `Morph = {...}` or
+  `GCurve = {...}` block, and a guiding curve on an R-OSSE are ignored, with a
+  warning.
+- `GCurve.SF` counts only with six numbers; a coefficient left out is 1.
+
+How ATH builds the wall:
+
+- The mouth-side radius of a steep R-OSSE is not stopped at zero.
+- The morph is applied before `Rot`. A varying `Rot` is taken at the azimuth
+  where an enlarged mouth puts the profile.
+- An R-OSSE morph starts at the first station whose depth from the end of the
+  extension reaches `FixedPart` times the depth ATH finds for the bare body. The
+  rows and the slot do not enter. Behind an extension it never starts on the
+  first body station.
+- A throat extension ends on the same row at every azimuth, also when the length
+  varies.
+- An OSSE mouth that ATH enlarges keeps the walls of the first quadrant and
+  mirrors them; an R-OSSE keeps all its walls.
+- A mouth that is larger than the target only at negative x is not enlarged.
+- A side of the rectangle too short for an interval of its own gets none.
+
+Refused, because ATH builds no such horn or a match has not been shown: an OSSE
+morph with a varying length, a corner radius larger than half a side of the
+rectangle, a varying `Scale`, `Scale.Z`, `tmax`, `s1` or `s2`, a negative OSSE
+slot, and `Scale.Z` or `s1`/`s2` in a block file of V2025-06 or earlier, which that
+version ignores and later ones apply.
+
+Known difference: with an OSSE slot, ATH leaves the termination flare out of the
+one station behind the slot (0.03 mm at 40 length segments). It disappears as the
+mesh gets finer.
 
 | Control | Imported text interpretation (v2, inherited by v3 except where noted) | Native authoring |
 | --- | --- | --- |

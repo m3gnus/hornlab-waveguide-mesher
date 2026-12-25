@@ -121,7 +121,13 @@ def test_unqualified_old_osse_extension_sampling_is_refused():
         parse_text_config('; Ath version V2025-06\n'+(ROOT/'o-ext-seg4.cfg').read_text())
 
 
-@pytest.mark.parametrize('rotation', ['nan','inf','1e1000','1e309*sin(p)'])
+@pytest.mark.parametrize('rotation', ['nan','inf'])
+def test_a_rotation_ath_cannot_read_is_refused_by_name(rotation):
+    with pytest.raises(ConfigError,match=f'ATH cannot read Rot = {rotation}'):
+        parse_text_config((ROOT/'r-base.cfg').read_text()+f'Rot = {rotation}\n')
+
+
+@pytest.mark.parametrize('rotation', ['1e1000','1e309*sin(p)'])
 def test_nonfinite_rosse_rotation_has_a_named_diagnostic(rotation):
     cfg=parse_text_config((ROOT/'r-base.cfg').read_text()+f'Rot = {rotation}\n')
     with pytest.raises(ValueError,match='Rot.*finite'):
