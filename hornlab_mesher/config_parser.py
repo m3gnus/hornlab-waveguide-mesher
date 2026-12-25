@@ -1392,7 +1392,8 @@ def parse_text_config(content: str) -> dict[str, Any]:
     # ATH V2026-09a builds a box for every Mesh.Enclosure block of a
     # free-standing horn, also for one that gives neither a size nor a margin.
     default_box = (fresh_import and sim_type == 2 and "Mesh.Enclosure" in blocks
-                   and "depth_mm" not in enclosure)
+                   and "depth_mm" not in enclosure
+                   and throat_controls is None)  # a curved adapter takes no box
     sized_box = lf_rows or "Dim" in enc_items or "Spacing" in enc_items
     if sized_box or default_box:
         from copy import deepcopy

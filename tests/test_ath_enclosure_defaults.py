@@ -52,3 +52,10 @@ def test_a_bare_truncated_horn_with_an_empty_block_is_still_built_bare():
     text = BOXES['cases']['rosse-empty']['text'].replace(' q = 3.4\n', ' q = 3.4\n trunc = 5\n')
     config = parse_text_config(text + 'Source.Shape = 2\nMesh.WallThickness = 0\n')
     assert config['mode'] == 'bare' and 'enclosure' not in config
+
+
+def test_a_curved_adapter_with_an_empty_block_is_still_read_without_a_box():
+    text = ('OSSE = {\n L = 120\n r0 = 18\n a = 40\n a0 = 8\n k = 1\n s = 0\n}\n'
+            'Throat.Ext.Ctrl = -38,17.78,-27.4,18.6,-12.8,21.441923768883\nSource.Shape = 2\nABEC.SimType = 2\n'
+            'Mesh.WallThickness = 0\nMesh.Quadrants = 1234\nMesh.AngularSegments = 16\nMesh.LengthSegments = 32\n')
+    assert parse_text_config(text + 'Mesh.Enclosure = {\n}\n') == parse_text_config(text)
