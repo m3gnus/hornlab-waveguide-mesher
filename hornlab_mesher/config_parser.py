@@ -1384,18 +1384,31 @@ def parse_text_config(content: str) -> dict[str, Any]:
         config["mesh"]["quadrants"] = quadrant_override
     for key, value, note in lf_notes:
         logger.warning("%s: %s", key, note.replace("Imported as prescribed, 0 dB; ", ""))
-    if lf_rows or "Dim" in enc_items or "Spacing" in enc_items:
+    fresh_import = imported_geometry and saved_geometry_version is None
+    # ATH V2026-09a builds a box for every Mesh.Enclosure block of a
+    # free-standing horn, also for one that gives neither a size nor a margin.
+    default_box = (fresh_import and sim_type == 2 and "Mesh.Enclosure" in blocks
+                   and "depth_mm" not in enclosure)
+    if lf_rows or "Dim" in enc_items or "Spacing" in enc_items or default_box:
         from copy import deepcopy
         from .config_builder import resolve_geometry
         from .enclosure_woofers import mouth_y_edges, resolve_woofer_placements
         probe = deepcopy(config)
         probe["mesh"]["quadrants"] = 1234
         if "depth_mm" not in enclosure:
-            # Measured ATH default: axial horn extent plus 100 mm. Resolve
-            # the horn before attaching its enclosure; no recursive parsing.
-            probe.pop("enclosure", None)
+            # Any depth finds the mouth edge. A new import is resolved in its
+            # box, because a free-standing horn can be refused for a wall the
+            # box does not use. Saved imports are resolved without the box.
+            if fresh_import:
+                probe["enclosure"] = {**enclosure, "depth_mm": 1000.0}
+            else:
+                probe.pop("enclosure", None)
         geometry = resolve_geometry(probe).geometry
-        enclosure.setdefault("depth_mm", float(geometry.inner_points[:,-1,2].max() - geometry.inner_points[:,0,2].min() + 100))
+        # Measured ATH default: the back of the box is 100 mm behind z = 0,
+        # which is not the first row of an R-OSSE with a slot. Saved imports
+        # keep the depth they were built with, from the first row.
+        first = 0.0 if fresh_import else geometry.inner_points[:, 0, 2].min()
+        enclosure.setdefault("depth_mm", float(geometry.inner_points[:, -1, 2].max() - first + 100))
         for name in ("space_l_mm", "space_t_mm", "space_r_mm", "space_b_mm"):
             enclosure.setdefault(name, 10.0)
         enclosure.setdefault("edge_mm", 0.0)
