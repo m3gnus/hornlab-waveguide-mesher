@@ -9,7 +9,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ..builders.point_grid_sources import _source_cap_height, _source_cap_radius
-from ..config_builder import _source_auto_angle_deg
+from ..config_builder import _source_auto_angle_deg, _source_curv
 from ..geometry import PointGridHornGeometry
 from ..profiles import eval_param
 from .contract import (
@@ -29,7 +29,9 @@ def _source_geometry(
         inner_points=inner,
         source_shape=int(round(float(eval_param(params.get("sourceShape"), 0.0, 1)))),
         source_radius_mm=float(eval_param(params.get("sourceRadius"), 0.0, -1.0)),
-        source_curv=int(round(float(eval_param(params.get("sourceCurv"), 0.0, 0)))),
+        source_curv=_source_curv(
+            {**params, "sourceCurv": round(float(eval_param(params.get("sourceCurv"), 0.0, 0)))},
+            auto_angle),
         source_auto_angle_deg=auto_angle,
     )
 

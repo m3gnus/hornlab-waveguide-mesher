@@ -130,10 +130,12 @@ class AthImportedSurfaceGeometry(PointGridHornGeometry):
 
 def resolve(config, params, formula, mode, allow_large_mesh):
     from .config_builder import (ConfigError, ResolvedGeometry, _mesh_density_from_config,
-                                 _mesh_topology_mode, _mesh_surface_fit, _section, _bool)
+                                 _mesh_topology_mode, _mesh_surface_fit, _section, _bool,
+                                 _source_auto_angle_deg, _source_curv)
     from .symmetry import native_symmetry_plane_for_quadrants
     from .profile_sampling import build_point_grid_arrays
     from .profiles import azimuthal_mean
+    from .text_import import uses_v4_text_import_geometry
     if mode not in {"freestanding", "bare"}:
         raise ath_refusal("Mesh.Roundover/RearShape = 3 require free-standing or bare import topology; enclosure/infinite baffle are unsupported")
     if params.get("athRoundover") and formula != "OSSE":
@@ -166,6 +168,8 @@ def resolve(config, params, formula, mode, allow_large_mesh):
     mesh = _section(config, "mesh")
     if _mesh_surface_fit(mesh) == "approximate":
         raise ath_refusal("Mesh.SurfaceFit = approximate is unsupported for Mesh.Roundover / Mesh.RearShape = 3 imports: the authored ATH rings require interpolation")
+    angle = (_source_auto_angle_deg(params, formula) if uses_v4_text_import_geometry(params)
+             else azimuthal_mean(params.get("a0"), 0))
     density = _mesh_density_from_config(config, allow_large_mesh=allow_large_mesh)
     geometry = AthImportedSurfaceGeometry(
         inner_points=inner, outer_points=data["outer_grid"],
@@ -177,7 +181,7 @@ def resolve(config, params, formula, mode, allow_large_mesh):
         closed=data["full_circle"], symmetry_planes=tuple(data["symmetry_planes"]),
         vertical_offset_mm=data["vertical_offset_mm"],
         source_shape=int(params.get("sourceShape", 1)), source_radius_mm=float(params.get("sourceRadius", -1)),
-        source_curv=int(params.get("sourceCurv", 0)), source_auto_angle_deg=azimuthal_mean(params.get("a0"), 0),
+        source_curv=_source_curv(params, angle), source_auto_angle_deg=angle,
         preserve_grid=_bool(mesh, names=("preserve_grid", "preserveGrid"), default=False),
     )
     return ResolvedGeometry(geometry, density,

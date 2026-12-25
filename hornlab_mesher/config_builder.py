@@ -72,6 +72,7 @@ from .text_import import (
     uses_current_ath_axial_sampling,
     uses_v2_text_import_geometry,
     uses_v3_text_import_geometry,
+    uses_v4_text_import_geometry,
 )
 from .throat_stretch import COMPOSITION_PROFILE_KEYS, COMPOSITION_GUIDE_KEYS, canonical_stretch_params, validate_stretch_composition, stretch_config_errors, stretch_is_inactive, validate_supplied_stretch
 from .text_import import TEXT_IMPORT_VERSION_KEY, uses_text_import_geometry
@@ -1894,17 +1895,29 @@ def _source_auto_angle_deg(params: Mapping[str, Any], formula: str) -> float:
             return adapter.payload["exit_half_angle_deg"]
     if formula == "FREEFORM":
         return _freeform_source_auto_angle_deg(build_freeform_geometry(params).report())
-    if uses_v3_text_import_geometry(params) and (
+    if (uses_v4_text_import_geometry(params) and formula in {"OSSE", "R-OSSE"}
+            or uses_v3_text_import_geometry(params) and (
             "athAxialScale" in params or "athThroatExtSegments" in params
-            or (formula == "R-OSSE" and params.get("rot", 0) != 0)):
+            or (formula == "R-OSSE" and params.get("rot", 0) != 0))):
         # ATH fits the automatic wavefront to the authored first wall chord,
         # after rotation/scaling. Acoustic refinement must not change it.
+        # Saved V3 designs keep the rule for the three controls only.
         authored = build_point_grid_arrays({**params, "wallThickness": 0,
                                            "quadrants": "1234"})["inner_grid"]
         radius = np.linalg.norm(authored[:, :2, :2], axis=2)
         angles = np.arctan2(radius[:, 1] - radius[:, 0], authored[:, 1, 2] - authored[:, 0, 2])
         return float(np.degrees(np.mean(angles)))
     return azimuthal_mean(params.get("a0"), 15.5)
+
+
+def _source_curv(params: Mapping[str, Any], auto_angle_deg: float | None) -> int:
+    """Direction of the cap. ATH turns its automatic one inward in a narrowing throat."""
+    curv = int(_num_or_default(params.get("sourceCurv"), 0, control="sourceCurv"))
+    if (curv == 0 and auto_angle_deg is not None and auto_angle_deg < 0
+            and uses_v4_text_import_geometry(params)
+            and _num_or_default(params.get("sourceRadius"), -1, control="sourceRadius") <= 0):
+        return -1
+    return curv
 
 
 # Bounds on the control grid the acoustic fit is actually allowed to produce.
@@ -2779,7 +2792,7 @@ def resolve_geometry(
         freeform_report=freeform_report,
         source_shape=int(_num_or_default(params.get("sourceShape"), 1, control="sourceShape")),
         source_radius_mm=_num_or_default(params.get("sourceRadius"), -1, control="sourceRadius"),
-        source_curv=int(_num_or_default(params.get("sourceCurv"), 0, control="sourceCurv")),
+        source_curv=_source_curv(params, source_auto_angle_deg),
         source_auto_angle_deg=source_auto_angle_deg,
         interface_offset_mm=float(interface_offsets[0] if interface_offsets else 0.0),
         interfaces=interfaces,
