@@ -69,3 +69,13 @@ def test_a_straight_throat_keeps_a_flat_source():
     text = (ROOT/'osse.cfg').read_text() + 'Throat.Ext.Length = 10\nThroat.Ext.Angle = 0\n'
     built = resolve_geometry(parse_text_config(text)).geometry
     assert _source_cap_height(12.7, built) == 0
+
+
+def test_the_preview_accepts_a_radius_written_as_a_sum():
+    from hornlab_mesher.preview.source_cap import _source_geometry
+
+    config = resolve_geometry(parse_text_config((ROOT/'osse-closing.cfg').read_text()))
+    params = {'_textImportVersion': 'ath-2026-09a-v4', 'a0': -9, 'throatAngle': -9, 'sourceRadius': '15+15'}
+    source = _source_geometry(params, 'OSSE-NATIVE', config.geometry.inner_points)
+    assert source.source_radius_mm == 30
+    assert source.source_curv == 0

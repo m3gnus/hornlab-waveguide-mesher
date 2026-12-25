@@ -25,13 +25,13 @@ def _source_geometry(
 ) -> PointGridHornGeometry:
     # Shared with the solved build so the previewed cap is the meshed cap.
     auto_angle = _source_auto_angle_deg(params, formula)
+    radius = float(eval_param(params.get("sourceRadius"), 0.0, -1.0))
+    curv = round(float(eval_param(params.get("sourceCurv"), 0.0, 0)))
     return PointGridHornGeometry(
         inner_points=inner,
         source_shape=int(round(float(eval_param(params.get("sourceShape"), 0.0, 1)))),
-        source_radius_mm=float(eval_param(params.get("sourceRadius"), 0.0, -1.0)),
-        source_curv=_source_curv(
-            {**params, "sourceCurv": round(float(eval_param(params.get("sourceCurv"), 0.0, 0)))},
-            auto_angle),
+        source_radius_mm=radius,
+        source_curv=_source_curv({**params, "sourceCurv": curv, "sourceRadius": radius}, auto_angle),
         source_auto_angle_deg=auto_angle,
     )
 
