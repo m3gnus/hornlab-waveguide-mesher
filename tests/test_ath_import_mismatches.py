@@ -187,15 +187,16 @@ def _quarter(**terms):
     return _varying('Mesh.Quadrants = 1\n', **terms)
 
 
-@pytest.mark.parametrize('terms', [{'q': '3.4 + 0.5*cos(p)^2.5'}, {'q': '3.4+0.1*sqrt(sin(p))'},
-                                   {'r': '0.4 + 0*sqrt(sin(p))'}])
+@pytest.mark.parametrize('terms', [{'q': '3.4 + 0.5*cos(p)^2.5'}, {'q': '3.4+0.1*sqrt(sin(p))'}])
 def test_constant_depth_quarter_model_may_use_expressions_valid_in_its_part(terms):
     assert _grid(parse_text_config(_quarter(**terms))).size
 
 
-def test_varying_depth_only_valid_in_a_quarter_is_refused_at_import():
+@pytest.mark.parametrize('terms', [{'R': '150 - 2*cos(p)^2.5'}, {'r': '0.4 + 0*sqrt(sin(p))'}])
+def test_a_depth_only_valid_in_a_quarter_is_refused_at_import(terms):
+    # ATH finds no depth for such a horn and builds it without the rectangle.
     with pytest.raises(ConfigError, match='not valid all the way around'):
-        parse_text_config(_quarter(R='150 - 2*cos(p)^2.5'))
+        parse_text_config(_quarter(**terms))
 
 
 def test_rounding_noise_in_m_is_not_a_varying_m():
@@ -367,7 +368,7 @@ def test_osse_block_rotation_is_ignored_with_named_warning(caplog):
         np.testing.assert_array_equal(reference('m7_rot_' + suffix), reference('m7_rot_' + other))
 
 
-@pytest.mark.parametrize('literal', ['12.7', '+12.7', '-12.7', '1.27e1', '.127E+2', '12.'])
+@pytest.mark.parametrize('literal', ['12.7', '+12.7', '1.27e1', '.127E+2', '12.'])
 def test_literal_osse_block_radius_is_accepted(literal):
     text = (FIXTURES / 'm7_rot_none.cfg').read_text().replace('r0 = 12.7', 'r0 = ' + literal)
     assert parse_text_config(text)['profile']['r0'] == float(literal)

@@ -794,8 +794,8 @@ def _rosse_axial(t: float, c: _RosseMainCoefficients) -> float:
 def _rosse_axis_refusal() -> Exception:
     return control_refusal(
         "the R-OSSE wall crosses the axis", "Mouth coverage angle",
-        "Reduce Mouth coverage angle (a), or increase q in Profile.",
-        message="The R-OSSE wall crosses the horn's axis, because its coverage angle is too steep for this mouth.")
+        "Reduce Mouth coverage angle (a), raise a negative throat angle (a0), or increase q in Profile.",
+        message="With these angles the R-OSSE wall crosses the horn's axis.")
 
 
 def _calculate_rosse_main(
@@ -808,7 +808,7 @@ def _calculate_rosse_main(
     throat_r = math.sqrt(c1 + c2 * L * t + c3 * (L * t) ** 2) + r0 * (1 - k)
     mouth_r = max(mouth_floor, R + L * (1 - math.sqrt(1 + c3 * (t - 1) ** 2)))
     y = (1 - t**q) * throat_r + (t**q) * mouth_r
-    if y < 0.0:
+    if y < 0.0 and mouth_floor < 0.0:  # only an unfloored (V5) wall is judged here
         raise _rosse_axis_refusal()
     return _stretch_x(x, s1, s2), y
 
@@ -1008,7 +1008,7 @@ def _rosse_main_curve(
     mouth_r = np.maximum(mouth_floor, R + L * (1 - np.sqrt(1 + c3 * (t - 1) ** 2)))
     t_q = t**q
     y = (1 - t_q) * throat_r + t_q * mouth_r
-    if np.any(y < 0.0):
+    if mouth_floor < 0.0 and np.any(y < 0.0):
         raise _rosse_axis_refusal()
     return _stretch_x_curve(x, s1, s2), y
 

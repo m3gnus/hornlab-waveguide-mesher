@@ -51,6 +51,8 @@ def refine_mouth_grid(params: Mapping[str, Any], grid: dict[str, Any]):
     tolerance = _SHARP_TOLERANCE_MM if radius == 0 else _ROUNDED_TOLERANCE_MM
     working = {**params, 'morphWidth': 2*a/scale, 'morphHeight': 2*b/scale,
                'morphAllowShrinkage': 1}
+    if sampling.ACOUSTIC_MORPH_DIMENSIONS_KEY in params:
+        working[sampling.ACOUSTIC_MORPH_DIMENSIONS_KEY] = [a/scale, b/scale]
     angles = np.asarray(grid['angle_list'])
     q = np.unique(np.round(np.arctan2(np.abs(np.sin(angles)),
                                      np.abs(np.cos(angles))), 13))

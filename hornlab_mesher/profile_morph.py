@@ -52,9 +52,6 @@ def _guiding_curve_target_radius(p: float, params: Mapping[str, Any]) -> float:
     if curve_type != 2:
         raise ValueError(f"unsupported GCurve type {curve_type}")
 
-    if uses_v5_text_import_geometry(params):
-        return _ath_superformula_radius(p, rotation, width / 2.0, aspect, params)
-
     sf = _parse_number_list(params.get("gcurveSf", params.get("gcurveSF")))
     if 1 < len(sf) < 6:
         # A 2-5 value list is a truncated superformula and used to fall back to
@@ -62,6 +59,9 @@ def _guiding_curve_target_radius(p: float, params: Mapping[str, Any]) -> float:
         # Waveguide Generator writes ``GCurve.SF = 0`` and sends it back as the
         # string "0" after a save/reopen, with the SF.a..n3 fields in force.
         raise control_refusal(f"GCurve.SF needs six values (a, b, m, n1, n2, n3), got {len(sf)}", 'Guiding curve mode', 'Enter six values for the Guiding curve superformula.', message='The guiding curve superformula needs six numbers.')
+    if uses_v5_text_import_geometry(params):
+        return _ath_superformula_radius(p, rotation, width / 2.0, aspect, params, sf)
+
     if len(sf) >= 6:
         sf_a, sf_b, sf_m1, sf_n1, sf_n2, sf_n3 = sf[:6]
         sf_m2 = sf_m1
@@ -86,7 +86,8 @@ def _guiding_curve_target_radius(p: float, params: Mapping[str, Any]) -> float:
 
 
 def _ath_superformula_radius(
-    p: float, rotation: float, half_width: float, aspect: float, params: Mapping[str, Any]
+    p: float, rotation: float, half_width: float, aspect: float, params: Mapping[str, Any],
+    listed: list[float],
 ) -> float:
     """Guiding curve 2 as ATH builds it, in V2025-06 and V2026-09a alike.
 
@@ -96,9 +97,8 @@ def _ath_superformula_radius(
     Every coefficient that is not given is 1. Twelve curves, each with a
     rotation and an aspect ratio, agree with ATH within 1e-6 mm.
     """
-    listed = _parse_number_list(params.get("gcurveSf", params.get("gcurveSF")))
-    if len(listed) == 6:
-        sf_a, sf_b, sf_m1, sf_n1, sf_n2, sf_n3 = listed
+    if len(listed) >= 6:
+        sf_a, sf_b, sf_m1, sf_n1, sf_n2, sf_n3 = listed[:6]
         sf_m2 = sf_m1
     else:
         sf_a, sf_b, sf_m1, sf_m2, sf_n1, sf_n2, sf_n3 = (

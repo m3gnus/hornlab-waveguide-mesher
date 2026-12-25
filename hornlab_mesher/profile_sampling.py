@@ -4,6 +4,7 @@ from .errors import UserRefusal, ath_refusal, control_refusal
 import functools
 import logging
 import math
+import re
 from typing import Any, Mapping, NamedTuple, Sequence
 
 import numpy as np
@@ -654,6 +655,17 @@ def _cross_section_scaled(
     return np.where(t <= prefix, radius, scaled)
 
 
+def _unscaled_step(
+    step: np.ndarray | None, t_unit: np.ndarray, prefix: float, scale: float, circular: bool, extra: bool
+) -> np.ndarray | None:
+    """The step to add before the cross-section scale so that ``step`` remains after it."""
+    if step is None or circular:
+        return step
+    at_prefix = float(np.interp(prefix, t_unit, step))
+    step = np.where(t_unit <= prefix, step, at_prefix + (step - at_prefix) / scale)
+    return np.append(step, at_prefix) if extra else step
+
+
 def _needs_prefix_station(t_unit: np.ndarray, prefix: float, circular: bool) -> bool:
     """Whether a non-round meridian must also be evaluated at its prefix end.
 
@@ -1044,11 +1056,17 @@ def _raw_radial_grid(
     # azimuth where each wall ends up.
     rotation_moves = (angle_map is not None and uses_v5_text_import_geometry(params)
                       and not _is_static_number(params.get("rot")))
+    ath_turn = math.tau if (uses_v5_text_import_geometry(params)
+                            and _normalise_quadrants(params.get("quadrants", "1234")) == "14") else 0.0
     for i, phi in enumerate(evaluation_angles):
-        phi_value = float(phi)
+        # ATH samples 0 to 2*pi, so a formula never sees a negative azimuth.
+        phi_value = float(phi) + (ath_turn if phi < 0.0 else 0.0)
         if rotation_moves:
-            params = {**authored, "rot": eval_param(authored.get("rot"), float(angles[i]), 0.0)}
+            turned = float(angles[i])
+            params = {**authored, "rot": eval_param(
+                authored.get("rot"), turned + (ath_turn if turned < 0.0 else 0.0), 0.0)}
         scale = _superellipse_scale(phi_value, exponent, aspect_ratio)
+        step = None if radial_steps is None else radial_steps[i]
         meridian_prefix = 0.0
         prefix_radius = None
         extra = False
@@ -1085,7 +1103,7 @@ def _raw_radial_grid(
                 phi_value,
                 params,
                 coverage_angle=coverage_angle,
-                radial_step=None if radial_steps is None else radial_steps[i],
+                radial_step=_unscaled_step(step, t_unit_values, meridian_prefix, scale, circular_section, extra),
             )
             curve_radius = curve_radius + h_bulge * bulge
         else:
@@ -1108,7 +1126,7 @@ def _raw_radial_grid(
                 stations,
                 phi_value,
                 params,
-                radial_step=None if radial_steps is None else radial_steps[i],
+                radial_step=_unscaled_step(step, t_unit_values, meridian_prefix, scale, circular_section, extra),
             )
         if extra:
             prefix_radius = float(curve_radius[-1])
@@ -1397,6 +1415,11 @@ def _ath_builds_rosse_morph(params: Mapping[str, Any], z_values: np.ndarray) -> 
     z = np.asarray(z_values, dtype=np.float64)
     if not np.isfinite(z).all():
         return False  # refused with its own message once the grid is complete
+    if uses_v5_text_import_geometry(params):
+        try:
+            _rosse_search_depths(params)
+        except (ArithmeticError, ValueError):
+            _require_ath_rosse_rectangle(params)  # ATH finds no depth, and so builds no rectangle
     tolerance = 1.0e-9 * max(1.0, float(np.max(np.abs(z))))
     if (np.ptp(z[:, -1]) <= tolerance and np.ptp(np.max(z, axis=1)) <= tolerance
             and (not v4 or _body_depth_is_constant(params))):
@@ -1467,6 +1490,37 @@ def validate_ath_rosse_rectangle_import(params: Mapping[str, Any]) -> None:
             "Its depth changes around the mouth, and the start of the morph falls between two mesh rows, "
             "where a match with ATH has not been shown.",
             "Change “Morph.FixedPart” or “Mesh.LengthSegments” slightly, then try again.")
+
+
+#: A target settles within a few passes (at most 4 in 400 random lopsided horns).
+_MOST_MOUTH_PASSES = 200
+
+
+def _with_whole_mouth(params: Mapping[str, Any], formula: str, quadrants: str) -> Mapping[str, Any]:
+    """Size a V5 morph from the whole mouth when only a part of the horn is built.
+
+    ATH always samples the whole horn and cuts the part from it. That matters
+    only where the horn can differ from one side to the other.
+    """
+    if (quadrants in {"", "1234"} or formula not in {"OSSE", "R-OSSE"} or not uses_v5_text_import_geometry(params)
+            or not _morph_active(params, 0.0) or ACOUSTIC_MORPH_DIMENSIONS_KEY in params
+            or not (_guiding_curve_active(params, 0.0) or any(
+                isinstance(value, str) and re.search(r"\bp\b", value) for value in params.values()))):
+        return params
+    try:
+        whole = build_point_grid_arrays({**params, "quadrants": "1234", "wallThickness": 0.0, "scale": 1.0,
+                                         "athRoundover": None, "athRearShape": 1})
+    except (ArithmeticError, TypeError, ValueError):
+        # A formula may exist only in the part that is built. ATH then measures the walls that exist, and
+        # any other fault is reported by the part itself.
+        return params
+    angle_map = whole["morph_angle_map"]
+    if angle_map is not None and quadrants == "14":
+        # This half is built on [-pi/2, pi/2].
+        angle_map = [[angle - math.tau, source] for angle, source in angle_map if angle >= math.pi] + [
+            pair for pair in angle_map if pair[0] >= 0.0]
+    return {**params, ACOUSTIC_MORPH_DIMENSIONS_KEY: whole["morph_half_dimensions"],
+            ACOUSTIC_MORPH_ANGLE_MAP_KEY: angle_map}
 
 
 def validate_ath_automatic_corner_import(params: Mapping[str, Any]) -> None:
@@ -2222,6 +2276,7 @@ def build_point_grid_arrays(
     ):
         raise ValueError(GCURVE_CROSS_SECTION_CONFLICT)
     phi_grid: np.ndarray | None = None
+    params = _with_whole_mouth(params, formula, quadrants)
     body_params = params
     rotated_last = False
     mouth_prepass = False
@@ -2332,6 +2387,13 @@ def build_point_grid_arrays(
             formula, exponent, aspect_ratio, 0 if mouth_prepass else n_length
         )
 
+        if formula == "OSSE" and uses_v5_text_import_geometry(params) and np.min(raw_radials) < 0.0:
+            raise control_refusal(
+                "the OSSE wall crosses the axis",
+                *(("Profile rotation", "Bring Profile rotation (Rot) closer to 0.") if params.get("rot", 0) != 0 else
+                  ("Termination curvature", "Increase Termination curvature (s), or adjust Throat angle and Shape factor.")),
+                message="With these values the OSSE wall crosses the horn's axis.")
+
     if formula == "FREEFORM":
         raw_half_width = float(
             np.max(np.abs(raw_radials[:, -1] * np.cos(phi_grid[:, -1])))
@@ -2361,7 +2423,8 @@ def build_point_grid_arrays(
             raw_half_height,
             round_implicit_up=morph_target != 3,
         )
-        fixed_dimensions = params.get(ACOUSTIC_MORPH_DIMENSIONS_KEY) if ath_no_shrink else None
+        fixed_dimensions = (params.get(ACOUSTIC_MORPH_DIMENSIONS_KEY)
+                            if ath_no_shrink or uses_v5_text_import_geometry(params) else None)
         if fixed_dimensions is not None:
             resolved_half_width, resolved_half_height = map(float, fixed_dimensions)
         # FREEFORM samples its own azimuths per ring, morph included, in
@@ -2374,6 +2437,10 @@ def build_point_grid_arrays(
             # Once ATH enlarges a mouth, it keeps the walls of the first
             # quadrant and mirrors them into the other three.
             mirrored = formula == "OSSE" and uses_v5_text_import_geometry(params)
+            if formula == "R-OSSE" and uses_v5_text_import_geometry(params):
+                # Refuses a depth on which ATH builds no rectangle; the target may never settle there.
+                _ath_builds_rosse_morph(body_params, z_values)
+            passes = 0
             while True:
                 new_angles, full_circle = _angle_list(
                     params,
@@ -2399,6 +2466,11 @@ def build_point_grid_arrays(
                 )
                 if max(width-resolved_half_width, height-resolved_half_height) <= 1e-9:
                     break
+                passes += 1
+                if passes > _MOST_MOUTH_PASSES and uses_v5_text_import_geometry(params):
+                    raise ath_refusal("Morph.TargetWidth and Morph.TargetHeight: the mouth is larger than this target, and "
+                                      "enlarging the target does not come to an end. Give a larger target, or set "
+                                      "Morph.AllowShrinkage = 1")
                 if source_angles is None:
                     source_angles = angles.copy()
                     if mirrored:
@@ -2697,7 +2769,7 @@ def build_point_grid_arrays(
     return {
         **({"morph_half_dimensions": [resolved_half_width, resolved_half_height],
             "morph_angle_map": morph_angle_map}
-           if ath_no_shrink else {}),
+           if ath_no_shrink or (resolved_half_width is not None and uses_v5_text_import_geometry(params)) else {}),
         **({"construction_fingerprint": adapter.fingerprint,
             "semantic_stations": {"driver": 0.0, "adapter_join": .5, "mouth": 1.0}}
            if adapter is not None else {}),

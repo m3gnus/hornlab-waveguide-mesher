@@ -10,13 +10,13 @@ from hornlab_mesher.edges import build_edge_table
 
 BASE = '''
 OSSE = {
- Length = 80
- Throat.Diameter = 20
- Coverage.Angle = 45
- Throat.Angle = 10
- OS.k = 1
- Term.n = 4
- Term.q = 0.995
+ L = 80
+ r0 = 10
+ a = 45
+ a0 = 10
+ k = 1
+ n = 4
+ q = 0.995
 }
 Mesh.AngularSegments = 16
 Mesh.LengthSegments = 20

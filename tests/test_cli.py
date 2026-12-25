@@ -32,17 +32,15 @@ Mesh = {
 OSSE_CFG = """
 ABEC.SimType = 2
 OSSE = {
-  Length = 80
-  Throat.Diameter = 20
-  Coverage.Angle = 45 + 5 * cos(p)
-  Throat.Angle = 10
-  OS.k = 1
-  Term.n = 4
-  Term.q = 0.995
+  L = 80
+  r0 = 10
+  a = 45 + 5 * cos(p)
+  a0 = 10
+  k = 1
+  n = 4
+  q = 0.995
 }
-MORPH = {
-  TargetShape = 1
-}
+Morph.TargetShape = 1
 Mesh = {
   AngularSegments = 12
   LengthSegments = 4
@@ -52,13 +50,13 @@ Mesh = {
 
 OSSE_ENCLOSURE_CFG = """
 OSSE = {
-  Length = 80
-  Throat.Diameter = 20
-  Coverage.Angle = 45
-  Throat.Angle = 10
-  OS.k = 1
-  Term.n = 4
-  Term.q = 0.995
+  L = 80
+  r0 = 10
+  a = 45
+  a0 = 10
+  k = 1
+  n = 4
+  q = 0.995
 }
 Mesh = {
   AngularSegments = 12
@@ -268,7 +266,7 @@ def test_parse_ath_config_preserves_gcurve_metadata(tmp_path):
     cfg_path.write_text(
         """
 OSSE = {
-  Length = 80
+  L = 80
 }
 GCurve.Type = 2
 GCurve.Width = 75
@@ -287,7 +285,8 @@ Mesh.InterfaceResolution = 12
     assert formula == "OSSE"
     assert params["gcurveType"] == 2
     assert params["gcurveWidth"] == 75
-    assert params["gcurveSF"] == "1,1,8,0.6,5,2"
+    # ATH's one m counts for both terms.
+    assert [params[f"gcurveSf{name}"] for name in ("A", "B", "M1", "M2", "N1", "N2", "N3")] == [1, 1, 8, 8, 0.6, 5, 2]
     # ATH slice indices shift by one onto grid rings (last slice = mouth).
     assert params["subdomainSlices"] == "3,5"
     assert params["interfaceOffset"] == 10
@@ -297,7 +296,7 @@ Mesh.InterfaceResolution = 12
 def _gcurve_distance_cfg(distance_key: str) -> str:
     return f"""
 OSSE = {{
-  Length = 100
+  L = 100
 }}
 GCurve.Type = 2
 GCurve.Width = 200
@@ -343,7 +342,7 @@ def test_gcurve_dist_still_places_the_curve(tmp_path, caplog):
 def _morph_target_cfg(width_key: str, height_key: str) -> str:
     return f"""
 OSSE = {{
-  Length = 100
+  L = 100
 }}
 Morph.TargetShape = 1
 Morph.{width_key} = 360
@@ -386,7 +385,7 @@ def test_unrecognised_morph_and_gcurve_keys_are_named_in_the_warning(tmp_path, c
     cfg_path = tmp_path / "morph-typo.cfg"
     cfg_path.write_text(
         _morph_target_cfg("TargetWidth", "TargetHeight")
-        + "Morph.Size = 202\nGCurve.Type = 2\nGCurve.Widht = 200\n",
+        + "Morph.Size = 202\nGCurve.Type = 2\nGCurve.Width = 300\nGCurve.Widht = 200\n",
         encoding="utf-8",
     )
 
@@ -396,7 +395,7 @@ def test_unrecognised_morph_and_gcurve_keys_are_named_in_the_warning(tmp_path, c
     # Neither namespace refuses an unknown key -- ATH meshes such a config --
     # so the warning is the only thing standing between a typo and a mesh built
     # to the default it never mentions.
-    assert "gcurveWidth" not in config["gcurve"]
+    assert config["gcurve"]["gcurveWidth"] == 300
     assert "Morph.Size = 202" in caplog.text
     assert "GCurve.Widht = 200" in caplog.text
     assert "Did you mean GCurve.Width?" in caplog.text
@@ -407,7 +406,7 @@ def test_parse_ath_config_preserves_interface_arrays(tmp_path):
     cfg_path.write_text(
         """
 OSSE = {
-  Length = 80
+  L = 80
 }
 Mesh.SubdomainSlices = 2,4
 Mesh.InterfaceOffset = 6,9
@@ -431,7 +430,7 @@ def test_parse_ath_config_preserves_zmap_points(tmp_path):
     cfg_path.write_text(
         """
 OSSE = {
-  Length = 80
+  L = 80
 }
 Mesh.LengthSegments = 4
 Mesh.ZMapPoints = 0.5,0.1,0.75,0.7
@@ -756,7 +755,7 @@ def test_toml_dict_configs_keep_package_defaults():
     assert params["mouthResolution"] == 26.0
 
 
-def test_ath_text_import_maps_term_k_alias(tmp_path):
+def test_ath_text_import_passes_over_term_k_like_ath(tmp_path, caplog):
     cfg_path = tmp_path / "term-k.cfg"
     cfg_path.write_text(
         ATH_FLAT_OSSE_CFG.replace("OS.k = 0.9", "Term.k = 0.7"), encoding="utf-8"
@@ -764,7 +763,8 @@ def test_ath_text_import_maps_term_k_alias(tmp_path):
 
     params, _formula, _mode = build_geometry_params(load_config(cfg_path))
 
-    assert params["k"] == 0.7
+    assert params.get("k", 1.0) == 1.0
+    assert "ATH does not read Term.k" in caplog.text
 
 
 def test_ath_text_import_requires_length(tmp_path):
@@ -929,7 +929,8 @@ def test_toml_dict_config_without_mode_stays_freestanding():
 def test_infinite_baffle_build_emits_coupled_aperture_contract(tmp_path):
     cfg_path = tmp_path / "ib.cfg"
     cfg_path.write_text(
-        ATH_FLAT_OSSE_CFG + "Mesh.AngularSegments = 12\nMesh.LengthSegments = 4\n",
+        "OSSE = {\n  L = 150\n  r0 = 18\n  a = 50\n  n = 4\n  q = 0.996\n  k = 0.9\n}\n"
+        "Mesh.AngularSegments = 12\nMesh.LengthSegments = 4\n",
         encoding="utf-8",
     )
 
@@ -1194,7 +1195,7 @@ def test_ignored_alias_warning_does_not_override_explicit_canonical_value(tmp_pa
     cfg_path = tmp_path / "canonical-with-alias.cfg"
     cfg_path.write_text(
         _morph_target_cfg("TargetWidth", "TargetHeight")
-        + "Morph.Width = 999\nGCurve.Type = 2\nGCurve.Dist = 37\nGCurve.Distance = 90\n",
+        + "Morph.Width = 999\nGCurve.Type = 2\nGCurve.Width = 300\nGCurve.Dist = 37\nGCurve.Distance = 90\n",
         encoding="utf-8",
     )
     with caplog.at_level("WARNING", logger="hornlab_mesher.config_parser"):

@@ -18,6 +18,7 @@ import re
 from typing import Mapping, MutableMapping, NamedTuple
 
 from .errors import ath_refusal
+from .profile_morph import ATH_MAX_MORPH_FIXED_PART, ATH_MAX_MORPH_TARGET_MM, ATH_MIN_MORPH_RATE
 
 Note = tuple[str, str, str]
 
@@ -35,11 +36,11 @@ class _Limits(NamedTuple):
 #: Settings read as one leading number ("40+5" is 40, "x" is 0), with the
 #: limits ATH applies to it.
 _MORPH_NUMBERS = {
-    "Morph.TargetWidth": _Limits(0, 1000),
-    "Morph.TargetHeight": _Limits(0, 1000),
+    "Morph.TargetWidth": _Limits(0, ATH_MAX_MORPH_TARGET_MM),
+    "Morph.TargetHeight": _Limits(0, ATH_MAX_MORPH_TARGET_MM),
     "Morph.CornerRadius": _Limits(1, 250),
-    "Morph.Rate": _Limits(1.01, 10),
-    "Morph.FixedPart": _Limits(0, 0.99),
+    "Morph.Rate": _Limits(ATH_MIN_MORPH_RATE, 10),
+    "Morph.FixedPart": _Limits(0, ATH_MAX_MORPH_FIXED_PART),
 }
 _GCURVE_NUMBERS = {
     "GCurve.Width": _Limits(),
@@ -51,7 +52,7 @@ _SF_MEMBERS = ("a", "b", "m1", "m2", "n1", "n2", "n3")
 
 #: Settings read as a formula of p.
 _TOP_FORMULAS = ("Scale", "Scale.Z", "Rot", "Slot.Length", "Throat.Ext.Angle")
-_FLAT_FORMULAS = ("Length", "Coverage.Angle", "Throat.Angle", "OS.k", "Term.s", "Term.n", "Term.q", "s1", "s2")
+_FLAT_FORMULAS = ("Length", "Coverage.Angle", "Throat.Angle", "OS.k", "Term.s", "Term.n", "Term.q")
 _BLOCK_FORMULAS = {
     "OSSE": ("L", "a", "a0", "k", "s", "n", "q", "s1", "s2"),
     "R-OSSE": ("R", "r0", "a", "a0", "k", "r", "m", "b", "q", "tmax", "s1", "s2"),
@@ -71,6 +72,8 @@ _PASSED_OVER = {
     "OSSE": (*_LONG_NAMES, "R", "h", "r", "m", "b", "tmax"),
     "R-OSSE": (*_LONG_NAMES, "L", "h", "s", "n"),
 }
+#: A formula that means 0 may miss it by a rounding error.
+_BELOW_ZERO = -1e-9
 _AZIMUTHS = tuple(math.radians(5 * i) for i in range(72))
 
 
@@ -154,6 +157,8 @@ class _Reader:
         written = items[key]
         read = _formula_part(written)
         _check_formula(name, read)
+        if not all(map(math.isfinite, _values(read))):
+            raise ath_refusal(f"{name} = {written} gives no finite number")
         if read != written:
             if read != written.strip().strip('"').strip():
                 self.notes.append((name, written, f"ATH reads {name} up to -- or a comma and uses {read}. "
@@ -170,10 +175,25 @@ class _Reader:
         items[key] = used
 
 
+    def choice(self, items: MutableMapping[str, str], key: str, used: int) -> None:
+        if _leading_number(items[key]) != used or not _is_plain(items[key].strip().strip('"').strip()):
+            self.notes.append((key, items[key], f"ATH reads only the whole number at the start of {key} and uses "
+                                                f"{used}. So does this import."))
+        items[key] = str(used)
+
+    def dormant(self, items: MutableMapping[str, str], prefix: str, switch: str, what: str,
+                *, state: str = "0") -> None:
+        """Leave out what is no plain number under a switch that is off; ATH never reads it."""
+        for key in [key for key in items if key.startswith(prefix) and key != switch]:
+            parts = items[key].split(",") if key == "GCurve.SF" else [items[key]]
+            if not all(_is_plain(part.strip()) for part in parts):
+                self.drop(items, key, f"ATH builds no {what} with {switch} = {state}, and does not read {key} then.")
+
+
 def oversized_corner_refusal(corner: float, side_name: str, side: float, *, left_out: bool = False) -> Exception:
     written = " (ATH's value when it is left out)" if left_out else ""
-    return ath_refusal(f"Morph.CornerRadius = {_format(corner)}{written} is more than half of {side_name}, so ATH's "
-                       f"corners overlap. Use at most {_format(math.floor(5 * side) / 10)}")
+    return ath_refusal(f"Morph.CornerRadius = {_format(corner)}{written} is more than half of {side_name}, and "
+                       f"a match with ATH has not been shown for that. Use at most {_format(math.floor(5 * side) / 10)}")
 
 
 def _choice(items: Mapping[str, str], key: str) -> int:
@@ -189,8 +209,9 @@ def _read_morph(reader: _Reader, flat: MutableMapping[str, str]) -> None:
     if shape not in {0, 1, 2} or (shape == 0 and _LEADING_NUMBER.match(written.strip().strip('"').strip()) is None):
         raise ath_refusal(f"Morph.TargetShape = {written} is not supported: ATH knows 0 (none), 1 (rectangle) and "
                           f"2 (circle), and builds no morph for {written or 'an empty value'}")
-    flat["Morph.TargetShape"] = str(shape)
+    reader.choice(flat, "Morph.TargetShape", shape)
     if shape == 0:
+        reader.dormant(flat, "Morph.", "Morph.TargetShape", "morph")
         return
     for key, limits in _MORPH_NUMBERS.items():
         if key in flat:
@@ -219,9 +240,12 @@ def _read_guiding_curve(reader: _Reader, flat: MutableMapping[str, str], formula
             reader.drop(flat, key, "ATH uses no guiding curve on an R-OSSE horn.")
         return
     if "GCurve.Type" in flat:
-        flat["GCurve.Type"] = str(kind)
+        reader.choice(flat, "GCurve.Type", kind)
     if kind == 0:
+        reader.dormant(flat, "GCurve.", "GCurve.Type", "guiding curve")
         return
+    if kind == 1:
+        reader.dormant(flat, "GCurve.SF", "GCurve.Type", "superformula", state="1")
     for key, limits in _GCURVE_NUMBERS.items():
         if key in flat:
             reader.number(flat, key, limits)
@@ -241,6 +265,8 @@ def _read_superformula(reader: _Reader, flat: MutableMapping[str, str]) -> None:
     parts = (written or "").strip().strip('"').split(",")
     if len(parts) == 6:
         a, b, m, n1, n2, n3 = (_format(_leading_number(part)) for part in parts)
+        for key in [key for key in members.values() if key in flat]:
+            reader.drop(flat, key, f"ATH uses the six numbers of GCurve.SF and not {key}.")
         flat.update({members[name]: value for name, value in
                      {"a": a, "b": b, "m1": m, "m2": m, "n1": n1, "n2": n2, "n3": n3}.items()})
         return
@@ -269,6 +295,8 @@ def _constant(items: MutableMapping[str, str], key: str, name: str, *, positive:
     values = _values(items[key]) if key in items else []
     if not values:
         return
+    if not all(map(math.isfinite, values)):
+        raise ath_refusal(f"{name} = {items[key]} gives no finite number")
     if max(values) - min(values) > 1e-9:
         raise ath_refusal(f"{name} = {items[key]} changes around the horn, and a match with ATH has not been shown "
                           "for that; use one number")
@@ -331,13 +359,24 @@ def read_ath_text_values(
             reader.drop(profile, key, f"ATH does not read {key} {where}, and this import does not either.",
                         name=key if block is None else f"{block}.{key}")
 
+    if block is None:
+        for key in ("s1", "s2"):
+            if key in flat:
+                reader.drop(flat, key, f"ATH does not read {key} in a file without a profile block, and this "
+                                       "import does not either.")
+    for name, items in (("", flat), *(() if block is None else ((f"{block}.", profile),))):
+        for key, value in items.items():
+            if not name and key.startswith(("Mesh.", "Source.", "ABEC.", "Output.", "_")):
+                continue  # not of the wall
+            if any(math.isinf(_leading_number(part)) for part in value.split(",")):
+                raise ath_refusal(f"{name}{key} = {value} is not a finite number")
     if "Throat.Ext.Length" in flat:
         reader.number(flat, "Throat.Ext.Length", _Limits(0, 1000))
     radius_key = "Throat.Diameter" if block is None else "r0" if formula == "OSSE" else None
     if radius_key in profile:
         name = radius_key if block is None else f"{block}.{radius_key}"
         start = _leading_number(profile[radius_key])
-        if start == 0 or (start < 0 and block is None):
+        if start <= 0:
             raise ath_refusal(f"{name} = {profile[radius_key]} must start with a number above 0: ATH reads only the "
                               "number at the start")
         reader.number(profile, radius_key, _Limits(1) if block is None else _Limits(), name=name)
@@ -348,17 +387,27 @@ def read_ath_text_values(
         if key in profile:
             reader.formula(profile, key, name=key if block is None else f"{block}.{key}")
 
-    if legacy:
+    shape = "OS.k" if block is None else "k"
+    if formula == "OSSE" and min(_values(profile.get(shape, "1")), default=1.0) < _BELOW_ZERO:
+        raise ath_refusal(f"{shape if block is None else f'{block}.{shape}'} = {profile[shape]} is below 0 at some angle: "
+                          "ATH then starts the horn wider than its throat, and this import does not build that. Use 0 or more")
+    if any(abs(angle) >= 90 for angle in _values(flat.get("Throat.Ext.Angle", "0"))):
+        raise ath_refusal(f"Throat.Ext.Angle = {flat['Throat.Ext.Angle']} must stay between -90 and 90 degrees")
+    if (formula == "R-OSSE" and _choice(flat, "Morph.TargetShape") == 1
+            and min(_values(profile.get("b", "0.4")), default=0.0) < _BELOW_ZERO):
+        raise ath_refusal(f"{block}.b = {profile['b']} is below 0, and a match with ATH has not been shown for that "
+                          "together with a rectangular mouth; use 0 or more, or remove Morph.TargetShape")
+    if legacy or block is None:
         _read_newer_settings(reader, flat, None if block is None else (block, profile))
     _read_morph(reader, flat)
     _read_guiding_curve(reader, flat, formula)
     _constant(flat, "Scale", "Scale", positive=True)
     _constant(flat, "Scale.Z", "Scale.Z", positive=True)
-    for key in ("s1", "s2"):
+    for key in ("s1", "s2") if block is not None else ():
         _constant(profile, key, key if block is None else f"{block}.{key}")
     if formula == "R-OSSE":
         _constant(profile, "tmax", f"{block}.tmax", positive=True)
-    elif min(_values(flat.get("Slot.Length", "0")), default=0.0) < -1e-9:  # a formula may miss 0 by a rounding error
+    elif min(_values(flat.get("Slot.Length", "0")), default=0.0) < _BELOW_ZERO:
         raise ath_refusal(f"Slot.Length = {flat['Slot.Length']} is below 0, and a match with ATH has not been shown "
                           "for that on an OSSE horn; use 0 or more")
     return reader.notes

@@ -788,6 +788,10 @@ def parse_text_config(content: str) -> dict[str, Any]:
     blocks, flat, nested = _parse_ath_blocks(
         content, merge_profiles=imported_geometry and saved_geometry_version is None,
     )
+    # A writer that states the sampling rule itself has the last word.
+    if (saved_geometry_version == TEXT_IMPORT_VERSION and "_athAxialSamplingRule" not in flat and not any(blocks.get(name) for name in _PROFILE_BLOCKS)
+            and any(key in flat for key in ("Coverage.Angle", "Length", "Term.n"))):
+        axial_rule, ath_version = ath_axial_sampling_rule(content, flat_form=True)
     if imported_geometry and saved_geometry_version is None:
         from .text_import import ath_osse_block_noops
 
@@ -1116,7 +1120,8 @@ def parse_text_config(content: str) -> dict[str, Any]:
     if "ThroatExtSegments" in mesh_items:
         if not v3_geometry:
             raise ath_refusal("Mesh.ThroatExtSegments requires ath-2026-09a-v3; keep the saved design unchanged or explicitly reimport a copy with the v3 stamp")
-        if formula == "OSSE" and axial_rule == ATH_AXIAL_LEGACY:
+        if (formula == "OSSE" and axial_rule == ATH_AXIAL_LEGACY
+                and saved_geometry_version not in (None, TEXT_IMPORT_VERSION)):
             raise ath_refusal("Mesh.ThroatExtSegments requires the current ATH OSSE sampling rule")
         try:
             mesh["athThroatExtSegments"] = ath_throat_extension_segments(

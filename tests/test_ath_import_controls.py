@@ -116,9 +116,11 @@ def test_invalid_extension_count_fails_before_sampling(value):
         parse_text_config(text)
 
 
-def test_unqualified_old_osse_extension_sampling_is_refused():
+def test_a_design_saved_before_v5_keeps_refusing_extension_rows_of_an_older_osse():
+    text='; Ath version V2025-06\n'+(ROOT/'o-ext-seg4.cfg').read_text()
     with pytest.raises(ConfigError,match='current ATH OSSE sampling'):
-        parse_text_config('; Ath version V2025-06\n'+(ROOT/'o-ext-seg4.cfg').read_text())
+        parse_text_config('; Waveguide Generator geometry-interpretation: ath-2026-09a-v4\n'+text)
+    assert parse_text_config(text)['mesh']['athThroatExtSegments'] == 4
 
 
 @pytest.mark.parametrize('rotation', ['nan','inf'])
@@ -129,9 +131,8 @@ def test_a_rotation_ath_cannot_read_is_refused_by_name(rotation):
 
 @pytest.mark.parametrize('rotation', ['1e1000','1e309*sin(p)'])
 def test_nonfinite_rosse_rotation_has_a_named_diagnostic(rotation):
-    cfg=parse_text_config((ROOT/'r-base.cfg').read_text()+f'Rot = {rotation}\n')
-    with pytest.raises(ValueError,match='Rot.*finite'):
-        build_point_grid_arrays(build_geometry_params(cfg)[0])
+    with pytest.raises(ConfigError,match='Rot = .*finite'):
+        parse_text_config((ROOT/'r-base.cfg').read_text()+f'Rot = {rotation}\n')
 
 
 @pytest.mark.parametrize('header', ['; Parameter config\n',

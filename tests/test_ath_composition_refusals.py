@@ -13,7 +13,7 @@ BASE = 'ABEC.SimType = 2\nOSSE = {\nL = 100\nr0 = 25\na0 = 10\na = 45\n}\n'
     (BASE + 'Scale.Z = -1\n', 'Scale.Z'),
     (BASE + 'Mesh.ThroatExtSegments = 0\n', 'Mesh.ThroatExtSegments'),
     ('; Waveguide Generator geometry-interpretation: ath-2026-09a-v2\n' + BASE + 'Mesh.ThroatExtSegments = 4\n', 'Mesh.ThroatExtSegments'),
-    ('; Ath version V2025-06\n' + BASE + 'Mesh.ThroatExtSegments = 4\n', 'Mesh.ThroatExtSegments'),
+    ('; Waveguide Generator geometry-interpretation: ath-2026-09a-v4\n; Ath version V2025-06\n' + BASE + 'Mesh.ThroatExtSegments = 4\n', 'Mesh.ThroatExtSegments'),
     ('; Waveguide Generator geometry-interpretation: ath-2026-09a-v2\n' + BASE + 'Scale.Z = 2\nMesh.Roundover = {\nRadius = 20\nSegments = 6\n}\n', 'Scale.Z'),
 ])
 def test_new_ath_parser_refusals_are_typed_and_picklable(text, key):

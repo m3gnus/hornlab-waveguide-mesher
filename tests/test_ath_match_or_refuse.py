@@ -49,8 +49,8 @@ def test_new_import_is_the_wall_ath_exports(name: str) -> None:
 def test_reopening_an_import_with_its_stamp_keeps_the_wall(name: str) -> None:
     config = parse_text_config(_text(name))
     assert config[TEXT_IMPORT_VERSION_KEY] == TEXT_IMPORT_VERSION == "ath-2026-09a-v5"
-    if name not in {"leading_numbers_and_limits", "names_ath_passes_over", "older_flat", "superformula_list",
-                    "superformula_members"}:  # a saved design holds what ATH read, not the author's text
+    if name not in {"leading_numbers_and_limits", "names_ath_passes_over", "older_flat_extension_rows",
+                    "superformula_list", "superformula_members"}:  # a saved design holds what ATH read, not the author's text
         np.testing.assert_array_equal(_wall(parse_text_config(STAMP.format(TEXT_IMPORT_VERSION) + _text(name))),
                                       _wall(config))
 
@@ -82,7 +82,8 @@ def test_scalar_and_array_profiles_agree(name: str) -> None:
 
 
 @pytest.mark.parametrize("quadrants", ["1", "12", "14"])
-@pytest.mark.parametrize("name", ["steep_rosse", "rotated_osse_rectangle", "varying_rotation_enlarged_mouth", "short_side"])
+@pytest.mark.parametrize("name", ["steep_rosse", "rotated_osse_rectangle", "varying_rotation_enlarged_mouth", "short_side",
+                                  "lopsided_osse_sized_all_around", "lopsided_rosse_enlarged_mouth"])
 def test_a_part_of_the_horn_is_cut_from_the_same_wall(name: str, quadrants: str) -> None:
     text = _text(name)
     part = _wall(parse_text_config(text.replace("Mesh.Quadrants = 1234", f"Mesh.Quadrants = {quadrants}")))
@@ -98,12 +99,19 @@ def test_a_part_of_the_horn_is_cut_from_the_same_wall(name: str, quadrants: str)
      + "Morph.TargetShape = 1\n", r"Morph\.CornerRadius = 35 is more than half of the .* mm mouth"),
     ((OSSE % "").replace("L = 120", "L = 120 + cos(p)") + RECTANGLE, "length"),
     ((OSSE % "").replace("L = 120", "L = 120 + cos(p)") + "Morph.TargetShape = 2\n", "length"),
+    ((ROSSE % "").replace("R = 180", "R = 170 - 25*cos(p-0.7)") + RECTANGLE, "Its depth changes"),
+    ((OSSE % "").replace("k = 1.5", "k = 0.5 - 0.8*cos(p)"), r"OSSE\.k = .* is below 0"),
+    ((OSSE % "").replace("s = 0.9", "s = -3"), "the OSSE wall crosses the axis"),
+    ((OSSE % "").replace("a = 45", "a = 10").replace("a0 = 10", "a0 = 0") + "Rot = -20\n", "the OSSE wall crosses the axis"),
+    ((ROSSE % "").replace("b = 0.25", "b = -2") + RECTANGLE, r"R-OSSE\.b = -2 is below 0"),
+    (OSSE % "" + "Throat.Ext.Length = 10\nThroat.Ext.Angle = -90\n", r"Throat\.Ext\.Angle = -90 must stay between"),
     (OSSE % "" + "Slot.Length = -4\n", r"Slot\.Length = -4 is below 0"),
     (ROSSE % "  tmax = 0.9 + 0.01*cos(p)\n", r"R-OSSE\.tmax .* changes around the horn"),
     (OSSE % "" + "Scale = 1 + 0.1*cos(p)\n", "Scale = .* changes around the horn"),
     (OSSE % "" + "Scale.Z = 1 + 0.1*cos(p)\n", r"Scale\.Z = .* changes around the horn"),
     (OLDER + OSSE % "" + "Scale.Z = 1.2\n", r"Scale\.Z: the file says that ATH V2025-06 or earlier wrote it"),
     (OLDER + OSSE % "  s1 = 0.3\n  s2 = 0.2\n", r"OSSE\.s1 and OSSE\.s2: the file says"),
+    ((OSSE % "").replace("12.7", "-12.7"), r"OSSE\.r0 = -12\.7 must start with a number above 0"),
     (OSSE % "" + "Rot = 2**2\n", r"ATH cannot read Rot = 2\*\*2: it does not know \*\*"),
     (OSSE % "" + "Rot = +2\n", "does not accept a \\+ sign"),
     (OSSE % "" + "Rot = foo(p)\n", "it does not know foo"),
@@ -144,6 +152,56 @@ def test_values_are_read_as_ath_reads_them(flat: dict[str, str], expected: dict[
     assert all(key in flat and value == flat[key] for key, value, _note in notes)
 
 
+@pytest.mark.parametrize("extra", ["", "Throat.Ext.Length = 20\nThroat.Ext.Angle = 5\n", "Slot.Length = 7\n"])
+@pytest.mark.parametrize("profile", [OSSE, ROSSE], ids=["OSSE", "R-OSSE"])
+@pytest.mark.parametrize("section", [{"exponent": 4.0}, {"aspectRatio": 0.7}], ids=["exponent", "aspect"])
+def test_a_tiny_turn_barely_moves_a_morphed_horn_with_another_cross_section(profile: str, extra: str, section: dict) -> None:
+    params = {**build_geometry_params(parse_text_config(profile % "" + RECTANGLE + extra))[0], "profileSystem": {"crossSection": section}}
+    still, turned = (np.asarray(build_point_grid_arrays({**params, "rot": rot})["inner_grid"]) for rot in (0.0, 1e-9))
+    np.testing.assert_allclose(turned, still, rtol=0, atol=1e-6)
+
+
+def test_only_a_new_import_refuses_an_rosse_wall_across_the_axis() -> None:
+    text = (ROSSE % "").replace("a0 = 8", "a0 = -30").replace("k = 1.8", "k = 8")
+    assert np.isfinite(_wall(parse_text_config(STAMP.format("ath-2026-09a-v4") + text))).all()
+    with pytest.raises(ConfigError, match="crosses the axis"):
+        _wall(parse_text_config(text))
+
+
+def test_an_incomplete_superformula_typed_into_an_import_is_refused() -> None:
+    params = build_geometry_params(parse_text_config(OSSE % "" + "GCurve.Type = 2\nGCurve.Width = 300\n"))[0]
+    with pytest.raises(ValueError, match="needs six values"):
+        build_point_grid_arrays({**params, "gcurveSf": "1,1,8"})
+
+
+@pytest.mark.parametrize("extra", [
+    "Morph.TargetShape = 0\nMorph.Rate = \"3\"\nMorph.TargetWidth = 300\n", "GCurve.Type = 0\nGCurve.SF = \"1,1,4,4,4,4\"\n"])
+def test_settings_of_a_switch_that_is_off_do_not_matter(extra: str) -> None:
+    np.testing.assert_array_equal(_wall(parse_text_config(OSSE % "  _k = 9\n" + extra)), _wall(parse_text_config(OSSE % "")))
+
+
+@pytest.mark.parametrize("line", ["Morph.TargetShape = 1e999", "GCurve.Type = 1e999", "Scale = 1e200*1e200", "Rot = 1e200*1e200",
+                                  "GCurve.Type = 2\nGCurve.Width = 200\nGCurve.SF = 1e999,1,4,1,1,1"])
+def test_a_number_without_end_is_refused_by_name(line: str) -> None:
+    with pytest.raises(ConfigError, match=line.splitlines()[-1].split(" =")[0] + " = .* finite number"):
+        parse_text_config(OSSE % "" + line + "\n")
+
+
+def test_a_shape_factor_formula_that_comes_out_as_zero_is_zero() -> None:
+    zero = _wall(parse_text_config((OSSE % "").replace("k = 1.5", "k = 0")))
+    rounded = _wall(parse_text_config((OSSE % "").replace("k = 1.5", "k = 1-cos(p)^2-sin(p)^2")))
+    np.testing.assert_allclose(rounded, zero, rtol=0, atol=1e-9)
+
+
+def test_a_saved_design_that_states_its_sampling_rule_keeps_it() -> None:
+    flat = STAMP.format(TEXT_IMPORT_VERSION) + "OSSE = {\n}\n" + _text("older_flat")
+    newer = _wall(parse_text_config(_text("older_flat").replace("Mesh.Quadrants", "_athAxialSamplingRule = ath-v2025-12+\nMesh.Quadrants")
+                                    .join((STAMP.format(TEXT_IMPORT_VERSION) + "OSSE = {\n}\n", ""))))
+    assert not np.allclose(newer, _wall(parse_text_config(flat)))
+    np.testing.assert_allclose(newer, _wall(parse_text_config((OSSE % "") + "Mesh.AngularSegments = 32\nMesh.LengthSegments = 10\n"
+                                                              "Mesh.Quadrants = 1234\n")), rtol=0, atol=1e-9)
+
+
 def test_a_slot_formula_that_comes_out_as_zero_is_no_slot() -> None:
     np.testing.assert_allclose(_wall(parse_text_config(OSSE % "" + "Slot.Length = cos(p)^2+sin(p)^2-1\n")),
                                _wall(parse_text_config(OSSE % "")), rtol=0, atol=1e-9)
@@ -156,3 +214,17 @@ def test_a_setting_ath_does_not_use_is_named_and_changes_nothing(caplog: pytest.
     for sentence in ("ATH does not read L inside the R-OSSE block", "ATH uses no guiding curve on an R-OSSE horn",
                      "ATH builds no morph without Morph.TargetShape"):
         assert sentence in caplog.text
+
+@pytest.mark.parametrize("value", ["foo", "0.3, 3"])
+def test_the_flat_form_passes_over_s1_whatever_it_holds(value: str, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING):
+        config = parse_text_config(_text("older_flat") + f"s1 = {value}\n")
+    np.testing.assert_array_equal(_wall(config), _wall(parse_text_config(_text("older_flat"))))
+    assert "ATH does not read s1" in caplog.text
+    assert "uses 0.3" not in caplog.text
+
+
+def test_a_superellipse_guide_passes_over_superformula_values() -> None:
+    guide = OSSE % "" + "GCurve.Type = 1\nGCurve.Width = 260\n"
+    np.testing.assert_array_equal(_wall(parse_text_config(guide + "GCurve.SF = 1,1,4,4,4,4\nGCurve.SF.m1 = 4\n")),
+                                  _wall(parse_text_config(guide)))

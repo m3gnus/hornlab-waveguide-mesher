@@ -121,7 +121,7 @@ How ATH reads a value:
   and names ATH does not know are refused.
 - A setting that belongs to the other form of the file, a `Morph = {...}` or
   `GCurve = {...}` block, and a guiding curve on an R-OSSE are ignored, with a
-  warning.
+  warning. So are `s1`, `s2` and `Scale.Z` in the older form without a block.
 - `GCurve.SF` counts only with six numbers; a coefficient left out is 1.
 
 How ATH builds the wall:
@@ -138,10 +138,13 @@ How ATH builds the wall:
 - An OSSE mouth that ATH enlarges keeps the walls of the first quadrant and
   mirrors them; an R-OSSE keeps all its walls.
 - A mouth that is larger than the target only at negative x is not enlarged.
+- A half or a quarter of the horn (`Mesh.Quadrants`) is cut from the whole one: the
+  mouth is sized from all its walls, also where the horn is not symmetrical.
+- `Mesh.ThroatExtSegments` applies to files of either age.
 - A side of the rectangle too short for an interval of its own gets none.
 
 Refused, because ATH builds no such horn or a match has not been shown: an OSSE
-morph with a varying length, a corner radius larger than half a side of the
+morph with a varying length, an R-OSSE wall that crosses the axis, a corner radius larger than half a side of the
 rectangle, a varying `Scale`, `Scale.Z`, `tmax`, `s1` or `s2`, a negative OSSE
 slot, and `Scale.Z` or `s1`/`s2` in a block file of V2025-06 or earlier, which that
 version ignores and later ones apply.
@@ -163,7 +166,7 @@ mesh gets finer.
 | `Scale.Z` | V3 only: positive finite constant or constant expression overrides global `Scale` on z. V2 retains its unit-scale no-op and active-scale refusal. | Retains its previous refusal. |
 | Default R-OSSE axial map | V3 only: quantized cubic with controls (.26,.15), (.46,.49), verified at 9/10/12/20/30/37 intervals. V2 retains its table/interpolation. | Retains the historical table/interpolation. |
 | OSSE-block `r0` expression | Refused by name; ATH reads only a leading numeric token. Literal signed decimal/exponent numbers remain accepted. | Existing expression evaluation. |
-| R-OSSE morph | Each meridian blends additively in radius with `((u - u0)/(1 - u0))^Rate`, `u = z/z_mouth` from the end of any extension. `FixedPart` is compared with `z/z_max` and starts at the first station at or past it, never the throat; a Circle target ignores it. Along the rollback `u > 1`, so the factor exceeds one; a start beyond the mouth's z gives negative factors (a fractional `Rate` there is refused by name, as ATH writes NaN). ATH builds no Superellipse morph on R-OSSE; a Circle it always morphs. A Rectangle it morphs only while the depth of the bare profile, rounded to a whole millimetre, is the same all around the mouth (before extension, slot, `Rot`, `tmax` and scale); otherwise it warns and builds none. V4 builds ATH's morph where the depth varies within that limit, and refuses the import, saying why, beyond it. It also refuses a varying depth together with `Rot`, `Throat.Ext.Length`, `Slot.Length`, throat stretch, a varying `m`, a `tmax` other than 1 or a zero corner radius, a no-shrink target smaller than the horn when the angle count is not ATH's, and a morph start that falls close to a row, because a match with ATH has not been shown there. The same holds for a file whose version comment names ATH V2025-06 or earlier. An edit of a saved V4 design is checked for the limit and the named settings only: the angle count and the start row depend on the authored sampling, so only a text import checks them. ATH's wall can reach far past the mouth. V2 and V3 keep WG's own morph for a Rectangle whenever the depth varies at all, and every version uses it for a Superellipse. | Existing morph behavior. |
+| R-OSSE morph | Each meridian blends additively in radius with `((u - u0)/(1 - u0))^Rate`, `u = z/z_mouth` from the end of any extension. `FixedPart` is compared with `z/z_max` and starts at the first station at or past it, never the throat; a Circle target ignores it. Along the rollback `u > 1`, so the factor exceeds one; a start beyond the mouth's z gives negative factors (a fractional `Rate` there is refused by name, as ATH writes NaN). ATH builds no Superellipse morph on R-OSSE; a Circle it always morphs. A Rectangle it morphs only while the depth of the bare profile, rounded to a whole millimetre, is the same all around the mouth (before extension, slot, `Rot`, `tmax` and scale); otherwise it warns and builds none. V4 builds ATH's morph where the depth varies within that limit, and refuses the import, saying why, beyond it. It also refuses a varying depth together with `Rot`, `Throat.Ext.Length`, `Slot.Length`, throat stretch, a varying `m`, a `tmax` other than 1 or a zero corner radius, a no-shrink target smaller than the horn when the angle count is not ATH's, and a morph start that falls close to a row, because a match with ATH has not been shown there. The same holds for a file whose version comment names ATH V2025-06 or earlier. V5 has these rules from ATH and accepts a varying depth together with `Rot` or a zero corner radius, and files of V2025-06; it still refuses the other combinations. An edit of a saved V4 design is checked for the limit and the named settings only: the angle count and the start row depend on the authored sampling, so only a text import checks them. ATH's wall can reach far past the mouth. V2 and V3 keep WG's own morph for a Rectangle whenever the depth varies at all, and every version uses it for a Superellipse. | Existing morph behavior. |
 | Morph clamps | `Rate` below 1.01 is used as 1.01, `FixedPart` above 0.99 as 0.99, `TargetWidth`/`TargetHeight` above 1000 mm as 1000. An implicit rectangle half-size is `floor(mouth) + 1`. On OSSE a start on the mouth station moves the mouth alone onto the target. | `Rate` in `[0, 1)` and the other values as written. |
 | `Mesh.Enclosure.Depth` left out | New imports only: from the mouth edge to 100 mm behind z = 0, for every `Mesh.Enclosure` block of a free-standing horn. Where the mouth is not flat, ATH takes the first profile's edge and this package the furthest one. Saved v1 to v4 designs keep their box: 100 mm more than the depth from the first profile row, and none without `Spacing`, `Dim` or a woofer source. | As in saved designs. |
 | `Mesh.Enclosure.Spacing` | Four margins in +x,+y,-x,-y order. Left out, a new import uses ATH's 10 mm; a saved v1 to v4 design with a `Depth` keeps 25 mm. | Left (-x), top (+y), right (+x), bottom (-y). |
