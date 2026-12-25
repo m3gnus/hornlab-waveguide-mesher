@@ -27,7 +27,8 @@ FOLDED = {
     'morph': {'morphTarget': 1, 'morphWidth': 320, 'morphHeight': 320, 'morphCorner': 20, 'morphFixed': 0.2,
               '_morphKeepsSlot': False},
 }
-# A small ordinary R-OSSE whose tight lip the mesh cuts across at 20 mm.
+# A small ordinary R-OSSE whose tight lip the mesh cuts across at 24 mm: by
+# 0.76 to 0.79 edges with a detour of 2.5 to 2.6, on Windows and macOS.
 CUT_LIP = {'R': 75, 'r0': 12.7, 'a': 16, 'a0': 8, 'k': 1.32, 'r': .07, 'b': .42, 'm': .83, 'q': 2.4}
 # Builds one config and prints the verdict with its number of guide points.
 # "plain" leaves the guide points out and lets an incomplete mesh through, as
@@ -166,11 +167,11 @@ def test_the_triangle_limit_holds_for_the_completed_mesh(tmp_path):
 @pytest.mark.parametrize('profile, sizes, cut', [
     ({'R': 66, 'r0': 9, 'a': 21, 'a0': 0, 'k': 2.38, 'r': .11, 'b': .07, 'm': .83, 'q': 3.8}, (8, 100, 80), False),
     ({'R': 48, 'r0': 12.7, 'a': 16, 'a0': 15, 'k': 1.56, 'r': .11, 'b': .51, 'm': .91, 'q': 3.7}, (12, 40, 25), False),
-    (CUT_LIP, (8, 20, 25), True),
+    (CUT_LIP, (8, 24, 25), True),
 ])
 def test_only_edges_longer_than_requested_count_as_cuts(tmp_path, profile, sizes, cut):
     # On the first two the longest edge spans no more wall than was asked for;
-    # on the third one spans 40 mm where 20 mm was.
+    # on the third one spans 41 mm where 24 mm was.
     config = {'formula': 'R-OSSE', 'mode': 'bare', 'profile': profile,
               'mesh': {'quadrants': 1, 'wallThickness': 0,
                        **dict(zip(('throatResolution', 'mouthResolution', 'rearResolution'), sizes))}}
@@ -198,7 +199,7 @@ def test_a_failed_repair_keeps_the_first_mesh(tmp_path, monkeypatch, caplog):
     import gmsh
 
     config = {'formula': 'R-OSSE', 'mode': 'bare', 'profile': CUT_LIP,
-              'mesh': {'quadrants': 1, 'wallThickness': 0, 'throatResolution': 8, 'mouthResolution': 20,
+              'mesh': {'quadrants': 1, 'wallThickness': 0, 'throatResolution': 8, 'mouthResolution': 24,
                        'rearResolution': 25}}
     with monkeypatch.context() as patch:
         patch.setattr(surface_coverage, 'mesh_cut_folds', lambda gmsh, generate, sizes: 0)
@@ -221,6 +222,32 @@ def test_a_failed_repair_keeps_the_first_mesh(tmp_path, monkeypatch, caplog):
     assert 'could not be meshed: RuntimeError' in caplog.text
     assert 'approximating' not in caplog.text and 'surface_guide_points' not in result.metadata
     assert (tmp_path / 'plain.msh').read_bytes() == (tmp_path / 'failed.msh').read_bytes()
+
+
+def test_a_face_with_an_unusable_sample_gets_no_guide_points(tmp_path, monkeypatch, caplog):
+    import gmsh
+
+    config = {'formula': 'R-OSSE', 'mode': 'bare', 'profile': CUT_LIP,
+              'mesh': {'quadrants': 1, 'wallThickness': 0, 'throatResolution': 8, 'mouthResolution': 24,
+                       'rearResolution': 25}}
+    look, evaluate, looks = surface_coverage._guide_points, gmsh.model.getValue, []
+
+    def one_bad_sample(*args):
+        values = np.array(evaluate(*args), dtype=float)
+        values[0] = np.nan
+        return values
+
+    def look_with_a_bad_sample(*args):
+        with monkeypatch.context() as patch:
+            patch.setattr(gmsh.model, 'getValue', one_bad_sample)
+            looks.append(look(*args))
+        return looks[-1]
+
+    monkeypatch.setattr(surface_coverage, '_guide_points', look_with_a_bad_sample)
+    result = build_from_config(config, tmp_path / 'lip.msh')
+    assert looks == [[]] and 'surface_guide_points' not in result.metadata
+    # An error here would also stop the repair of every other face.
+    assert 'could not be looked for' not in caplog.text
 
 
 def test_a_fold_that_stays_cut_is_refused(tmp_path, monkeypatch):
