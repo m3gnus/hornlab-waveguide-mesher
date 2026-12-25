@@ -39,3 +39,16 @@ def test_saved_designs_keep_their_box(version, name):
 ], ids=['no block', 'infinite baffle'])
 def test_no_box_is_added_where_ath_builds_none(text):
     assert box(text) is None
+
+
+@pytest.mark.parametrize('member', ['', ' EdgeRadius = 0\n', ' LFSource.B.Radius = 0\n'])
+@pytest.mark.parametrize('extra', ['Rot = 90\n', 'Scale = 12\n'])
+def test_a_horn_that_cannot_be_measured_is_read_without_a_box(extra, member):
+    text = BOXES['cases']['osse-empty']['text'].replace('Mesh.Enclosure = {\n', 'Mesh.Enclosure = {\n' + member) + extra
+    assert 'depth_mm' not in parse_text_config(text).get('enclosure', {})
+
+
+def test_a_bare_truncated_horn_with_an_empty_block_is_still_built_bare():
+    text = BOXES['cases']['rosse-empty']['text'].replace(' q = 3.4\n', ' q = 3.4\n trunc = 5\n')
+    config = parse_text_config(text + 'Source.Shape = 2\nMesh.WallThickness = 0\n')
+    assert config['mode'] == 'bare' and 'enclosure' not in config

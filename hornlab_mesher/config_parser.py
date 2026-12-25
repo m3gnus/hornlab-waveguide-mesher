@@ -1393,7 +1393,8 @@ def parse_text_config(content: str) -> dict[str, Any]:
     # free-standing horn, also for one that gives neither a size nor a margin.
     default_box = (fresh_import and sim_type == 2 and "Mesh.Enclosure" in blocks
                    and "depth_mm" not in enclosure)
-    if lf_rows or "Dim" in enc_items or "Spacing" in enc_items or default_box:
+    sized_box = lf_rows or "Dim" in enc_items or "Spacing" in enc_items
+    if sized_box or default_box:
         from copy import deepcopy
         from .config_builder import resolve_geometry
         from .enclosure_woofers import mouth_y_edges, resolve_woofer_placements
@@ -1407,16 +1408,26 @@ def parse_text_config(content: str) -> dict[str, Any]:
                 probe["enclosure"] = {**enclosure, "depth_mm": 1000.0}
             else:
                 probe.pop("enclosure", None)
-        geometry = resolve_geometry(probe).geometry
-        # Measured ATH default: the back of the box is 100 mm behind z = 0,
-        # which is not the first row of an R-OSSE with a slot. Saved imports
-        # keep the depth they were built with, from the first row.
-        first = 0.0 if fresh_import else geometry.inner_points[:, 0, 2].min()
-        enclosure.setdefault("depth_mm", float(geometry.inner_points[:, -1, 2].max() - first + 100))
-        for name in ("space_l_mm", "space_t_mm", "space_r_mm", "space_b_mm"):
-            enclosure.setdefault(name, 10.0)
-        enclosure.setdefault("edge_mm", 0.0)
-        config["enclosure"] = enclosure
+        try:
+            geometry = resolve_geometry(probe).geometry
+            # Measured ATH default: the back of the box is 100 mm behind z = 0,
+            # which is not the first row of an R-OSSE with a slot. Saved imports
+            # keep the depth they were built with, from the first row.
+            first = 0.0 if fresh_import else geometry.inner_points[:, 0, 2].min()
+            depth = float(geometry.inner_points[:, -1, 2].max() - first + 100)
+            if not sized_box and not 0 < depth < float("inf"):
+                raise ValueError(f"the default enclosure depth is {depth:g} mm")
+        except (ValueError, ArithmeticError) as exc:
+            if sized_box:
+                raise
+            # The horn itself is reported, or built without a box, as before.
+            logger.warning("[hornlab-mesher] no enclosure: its depth is left out and could not be measured (%s)", exc)
+        else:
+            enclosure.setdefault("depth_mm", depth)
+            for name in ("space_l_mm", "space_t_mm", "space_r_mm", "space_b_mm"):
+                enclosure.setdefault(name, 10.0)
+            enclosure.setdefault("edge_mm", 0.0)
+            config["enclosure"] = enclosure
         if lf_rows:
             enclosure["ath_lf_envelope"] = True
             bottom, top = mouth_y_edges(geometry.inner_points)
