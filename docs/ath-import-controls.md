@@ -63,7 +63,7 @@ radius is the mean throat radius over the sine of the mean angle of the first
 authored wall chords after transformation. A narrowing throat turns the cap
 inward unless `Source.Curv` says otherwise. So the cap follows
 `Mesh.LengthSegments`, as in ATH, and applies equally to `Mesh.RearShape = 3`
-and `Mesh.Roundover`. A straight throat keeps a flat source, where ATH writes an
+and `Mesh.Roundover`. A straight first wall step keeps a flat source, where ATH writes an
 invalid cap. Known remainders: ATH uses the radius of the first profile when the
 throat is not round (.31 mm in the case measured), and `Mesh.ZMapPoints` puts
 the second row elsewhere (.05 mm).

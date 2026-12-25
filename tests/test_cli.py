@@ -975,12 +975,13 @@ def test_infinite_baffle_build_emits_coupled_aperture_contract(tmp_path):
     p2 = points[triangles[aperture, 2]]
     assert float(np.sum(np.cross(p1 - p0, p2 - p0)[:, 2])) < 0.0
 
-    # ATH matches the auto source cap to the throat opening angle; this config
-    # omits Throat.Angle (default 0), so the source must stay flat.
+    # ATH takes the auto source cap's angle from the first wall chord, not from
+    # Throat.Angle (0 here). With four rows it domes this source by 5.268 mm:
+    # osse-straight-coarse in the ath-v2026-09a source-caps references.
     source_z = points[np.unique(triangles[tags == 2]), 2]
     assert len(source_z) > 0
-    assert float(np.ptp(source_z)) < 1.0e-9
-    assert float(np.mean(source_z)) == pytest.approx(
+    assert 5.1e-3 < float(np.ptp(source_z)) <= 5.268e-3 + 1.0e-6
+    assert float(np.min(source_z)) == pytest.approx(
         -0.001 * result.metadata["cavityDepthMm"]
     )
 

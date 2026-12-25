@@ -110,5 +110,12 @@
     "pole_z_mm": 2.049,
     "centre_z_mm": -38.34,
     "rim_z_mm": 0.0
+  },
+  "osse-straight-coarse": {
+    "angle_deg": 32.624,
+    "radius_mm": 33.388,
+    "pole_z_mm": 5.268,
+    "centre_z_mm": -28.12,
+    "rim_z_mm": 0.0
   }
 }

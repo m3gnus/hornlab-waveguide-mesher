@@ -63,6 +63,10 @@
     "rosse": {
       "angle_deg": 5.0,
       "curv": 0
+    },
+    "osse-straight-coarse": {
+      "angle_deg": 0.0,
+      "curv": 0
     }
   },
   "ath-2026-09a-v2": {
@@ -129,6 +133,10 @@
     "rosse": {
       "angle_deg": 5.0,
       "curv": 0
+    },
+    "osse-straight-coarse": {
+      "angle_deg": 0.0,
+      "curv": 0
     }
   },
   "ath-2026-08c-v1": {
@@ -182,6 +190,10 @@
     },
     "rosse": {
       "angle_deg": 5.0,
+      "curv": 0
+    },
+    "osse-straight-coarse": {
+      "angle_deg": 0.0,
       "curv": 0
     }
   },
@@ -240,6 +252,10 @@
     },
     "rosse": {
       "angle_deg": 5.0,
+      "curv": 0
+    },
+    "osse-straight-coarse": {
+      "angle_deg": 0.0,
       "curv": 0
     }
   }
