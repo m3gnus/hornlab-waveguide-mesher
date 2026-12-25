@@ -1,0 +1,246 @@
+{
+  "ath-2026-09a-v3": {
+    "osse-closing-convex": {
+      "angle_deg": -9.0,
+      "curv": 1
+    },
+    "osse-closing": {
+      "angle_deg": -9.0,
+      "curv": 0
+    },
+    "osse-concave": {
+      "angle_deg": 16.0,
+      "curv": -1
+    },
+    "osse-enclosure": {
+      "angle_deg": 10.0,
+      "curv": 0
+    },
+    "osse-extension": {
+      "angle_deg": 10.0,
+      "curv": 0
+    },
+    "osse-rear-shape-3": {
+      "angle_deg": 10.0,
+      "curv": 0
+    },
+    "osse-rot": {
+      "angle_deg": 9.0,
+      "curv": 0
+    },
+    "osse-roundover": {
+      "angle_deg": 10.0,
+      "curv": 0
+    },
+    "osse-scale": {
+      "angle_deg": 12.0,
+      "curv": 0
+    },
+    "osse-slot": {
+      "angle_deg": 12.0,
+      "curv": 0
+    },
+    "osse-varying": {
+      "angle_deg": 8.0,
+      "curv": 0
+    },
+    "osse": {
+      "angle_deg": 14.0,
+      "curv": 0
+    },
+    "rosse-extension": {
+      "angle_deg": 10.0,
+      "curv": 0
+    },
+    "rosse-truncated": {
+      "angle_deg": 10.0,
+      "curv": 0
+    },
+    "rosse-varying": {
+      "angle_deg": 10.0,
+      "curv": 0
+    },
+    "rosse": {
+      "angle_deg": 5.0,
+      "curv": 0
+    }
+  },
+  "ath-2026-09a-v2": {
+    "osse-closing-convex": {
+      "angle_deg": -9.0,
+      "curv": 1
+    },
+    "osse-closing": {
+      "angle_deg": -9.0,
+      "curv": 0
+    },
+    "osse-concave": {
+      "angle_deg": 16.0,
+      "curv": -1
+    },
+    "osse-enclosure": {
+      "angle_deg": 10.0,
+      "curv": 0
+    },
+    "osse-extension": {
+      "angle_deg": 10.0,
+      "curv": 0
+    },
+    "osse-rear-shape-3": {
+      "angle_deg": 10.0,
+      "curv": 0
+    },
+    "osse-rot": {
+      "angle_deg": 9.0,
+      "curv": 0
+    },
+    "osse-roundover": {
+      "angle_deg": 10.0,
+      "curv": 0
+    },
+    "osse-scale": {
+      "angle_deg": 12.0,
+      "curv": 0
+    },
+    "osse-slot": {
+      "angle_deg": 12.0,
+      "curv": 0
+    },
+    "osse-varying": {
+      "angle_deg": 8.0,
+      "curv": 0
+    },
+    "osse": {
+      "angle_deg": 14.0,
+      "curv": 0
+    },
+    "rosse-extension": {
+      "angle_deg": 10.0,
+      "curv": 0
+    },
+    "rosse-truncated": {
+      "angle_deg": 10.0,
+      "curv": 0
+    },
+    "rosse-varying": {
+      "angle_deg": 10.0,
+      "curv": 0
+    },
+    "rosse": {
+      "angle_deg": 5.0,
+      "curv": 0
+    }
+  },
+  "ath-2026-08c-v1": {
+    "osse-closing-convex": {
+      "angle_deg": -9.0,
+      "curv": 1
+    },
+    "osse-closing": {
+      "angle_deg": -9.0,
+      "curv": 0
+    },
+    "osse-concave": {
+      "angle_deg": 16.0,
+      "curv": -1
+    },
+    "osse-enclosure": {
+      "angle_deg": 10.0,
+      "curv": 0
+    },
+    "osse-extension": {
+      "angle_deg": 10.0,
+      "curv": 0
+    },
+    "osse-rot": {
+      "angle_deg": 9.0,
+      "curv": 0
+    },
+    "osse-scale": {
+      "angle_deg": 12.0,
+      "curv": 0
+    },
+    "osse-slot": {
+      "angle_deg": 12.0,
+      "curv": 0
+    },
+    "osse-varying": {
+      "angle_deg": 8.0,
+      "curv": 0
+    },
+    "osse": {
+      "angle_deg": 14.0,
+      "curv": 0
+    },
+    "rosse-extension": {
+      "angle_deg": 10.0,
+      "curv": 0
+    },
+    "rosse-truncated": {
+      "angle_deg": 10.0,
+      "curv": 0
+    },
+    "rosse": {
+      "angle_deg": 5.0,
+      "curv": 0
+    }
+  },
+  "native-v1": {
+    "osse-closing-convex": {
+      "angle_deg": -9.0,
+      "curv": 1
+    },
+    "osse-closing": {
+      "angle_deg": -9.0,
+      "curv": 0
+    },
+    "osse-concave": {
+      "angle_deg": 16.0,
+      "curv": -1
+    },
+    "osse-enclosure": {
+      "angle_deg": 10.0,
+      "curv": 0
+    },
+    "osse-extension": {
+      "angle_deg": 10.0,
+      "curv": 0
+    },
+    "osse-rot": {
+      "angle_deg": 9.0,
+      "curv": 0
+    },
+    "osse-scale": {
+      "angle_deg": 12.0,
+      "curv": 0
+    },
+    "osse-slot": {
+      "angle_deg": 12.0,
+      "curv": 0
+    },
+    "osse-varying": {
+      "angle_deg": 8.0,
+      "curv": 0
+    },
+    "osse": {
+      "angle_deg": 14.0,
+      "curv": 0
+    },
+    "rosse-extension": {
+      "angle_deg": 10.0,
+      "curv": 0
+    },
+    "rosse-truncated": {
+      "angle_deg": 10.0,
+      "curv": 0
+    },
+    "rosse-varying": {
+      "angle_deg": 10.0,
+      "curv": 0
+    },
+    "rosse": {
+      "angle_deg": 5.0,
+      "curv": 0
+    }
+  }
+}

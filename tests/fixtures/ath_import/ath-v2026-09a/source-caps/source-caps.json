@@ -1,0 +1,114 @@
+{
+  "osse": {
+    "angle_deg": 17.679,
+    "radius_mm": 41.819,
+    "pole_z_mm": 1.975,
+    "centre_z_mm": -39.844,
+    "rim_z_mm": 0.0
+  },
+  "osse-varying": {
+    "angle_deg": 10.183,
+    "radius_mm": 71.834,
+    "pole_z_mm": 1.132,
+    "centre_z_mm": -70.702,
+    "rim_z_mm": 0.0
+  },
+  "osse-closing": {
+    "angle_deg": -5.549,
+    "radius_mm": -131.333,
+    "pole_z_mm": -0.615,
+    "centre_z_mm": 130.717,
+    "rim_z_mm": 0.0
+  },
+  "osse-closing-convex": {
+    "angle_deg": -5.549,
+    "radius_mm": -131.333,
+    "pole_z_mm": 0.615,
+    "centre_z_mm": -130.717,
+    "rim_z_mm": 0.0
+  },
+  "osse-concave": {
+    "angle_deg": 18.848,
+    "radius_mm": 39.313,
+    "pole_z_mm": -2.108,
+    "centre_z_mm": 37.205,
+    "rim_z_mm": 0.0
+  },
+  "osse-extension": {
+    "angle_deg": 9.0,
+    "radius_mm": 67.01,
+    "pole_z_mm": -13.175,
+    "centre_z_mm": -66.185,
+    "rim_z_mm": 0.0
+  },
+  "osse-slot": {
+    "angle_deg": 12.0,
+    "radius_mm": 61.084,
+    "pole_z_mm": 1.335,
+    "centre_z_mm": -59.749,
+    "rim_z_mm": 0.0
+  },
+  "osse-rot": {
+    "angle_deg": 9.259,
+    "radius_mm": 78.936,
+    "pole_z_mm": 1.028,
+    "centre_z_mm": -77.907,
+    "rim_z_mm": 0.0
+  },
+  "osse-scale": {
+    "angle_deg": 15.102,
+    "radius_mm": 73.116,
+    "pole_z_mm": 2.525,
+    "centre_z_mm": -70.59,
+    "rim_z_mm": 0.0
+  },
+  "osse-enclosure": {
+    "angle_deg": 13.21,
+    "radius_mm": 55.575,
+    "pole_z_mm": 1.471,
+    "centre_z_mm": -54.104,
+    "rim_z_mm": 0.0
+  },
+  "osse-rear-shape-3": {
+    "angle_deg": 13.21,
+    "radius_mm": 55.575,
+    "pole_z_mm": 1.471,
+    "centre_z_mm": -54.104,
+    "rim_z_mm": 0.0
+  },
+  "osse-roundover": {
+    "angle_deg": 13.21,
+    "radius_mm": 55.575,
+    "pole_z_mm": 1.471,
+    "centre_z_mm": -54.104,
+    "rim_z_mm": 0.0
+  },
+  "rosse": {
+    "angle_deg": 12.408,
+    "radius_mm": 83.77,
+    "pole_z_mm": 1.957,
+    "centre_z_mm": -81.814,
+    "rim_z_mm": 0.0
+  },
+  "rosse-varying": {
+    "angle_deg": 20.266,
+    "radius_mm": 36.665,
+    "pole_z_mm": 2.27,
+    "centre_z_mm": -34.395,
+    "rim_z_mm": 0.0
+  },
+  "rosse-extension": {
+    "angle_deg": 7.0,
+    "radius_mm": 95.142,
+    "pole_z_mm": -8.291,
+    "centre_z_mm": -94.433,
+    "rim_z_mm": 0.0
+  },
+  "rosse-truncated": {
+    "angle_deg": 18.327,
+    "radius_mm": 40.388,
+    "pole_z_mm": 2.049,
+    "centre_z_mm": -38.34,
+    "rim_z_mm": 0.0
+  }
+}
