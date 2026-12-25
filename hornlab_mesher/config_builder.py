@@ -2923,6 +2923,13 @@ def build_from_config(
             surface_deviation_triangle_budget=surface_deviation_triangle_budget,
             after_density=density_callback,
         ))
+
+    def explained(exc):
+        from .wall_crossing import explain_wall_crossing
+        return explain_wall_crossing(exc, resolved, lambda wall_mm: resolve_geometry(
+            {**config, "mesh": {**_section(config, "mesh"), "wall_thickness_mm": wall_mm}},
+            allow_large_mesh=allow_large_mesh)) or exc
+
     try:
         mesh_path, info = mesh(geometry)
     except TriangleBudgetExceeded:
@@ -2939,7 +2946,7 @@ def build_from_config(
         # ``surface_fit = "interpolate"`` still fails loudly, because someone
         # who named it wants to know.
         if not exc._surface_fit_failure or not chose_automatically:
-            raise
+            raise explained(exc)
         flush = False
         if geometry.enclosure is not None and not geometry.preserve_grid:
             from .builders.enclosure import enclosure_box_bounds
@@ -2963,7 +2970,10 @@ def build_from_config(
         if resolved.sampling_metadata.get("outerEnvelope"):
             from .offset_envelope import mark_outer_envelope
             mark_outer_envelope(geometry)
-        mesh_path, info = mesh(geometry)
+        try:
+            mesh_path, info = mesh(geometry)
+        except MesherError as retried:
+            raise explained(retried)
     mesh_report = _mesh_report(info.physical_groups, info.edge_stats_mm)
     freeform_report = resolved.freeform_report
     if getattr(geometry, "freeform_wall", None) is not None:

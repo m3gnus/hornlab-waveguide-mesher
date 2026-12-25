@@ -318,3 +318,64 @@ def test_coplanar_crossing_witness_lies_in_positive_overlap():
     b = np.array([[.1,.1,0],[.2,.1,0],[.1,.2,0]], float)
     witness, = _crossing_witnesses(a,b)
     np.testing.assert_allclose(witness,b.mean(0))
+
+
+FOLD_TEXT = ('The outer wall runs into the horn near the mouth, where the horn folds back on itself. '
+             'Choose Bare shell in Mounting to solve it without a wall. '
+             'Lowering Truncation limit removes the fold, but changes the horn and its sound.')
+
+
+def _folded(wall, **profile):
+    return {'formula': 'R-OSSE', 'mode': 'freestanding',
+            'profile': {'R': 150, 'r0': 12.7, 'a': 50, 'a0': 10, 'k': 1, 'r': .4, 'b': .2,
+                        'm': .85, 'q': 3.4, 'tmax': 1.2} | profile,
+            'mesh': {'quadrants': 1, 'wallThickness': wall, 'throatResolution': 6,
+                     'mouthResolution': 15, 'rearResolution': 40, 'allow_large_mesh': True}}
+
+
+def test_a_wall_that_meets_a_folded_mouth_says_so_and_its_remedies_work(tmp_path):
+    from hornlab_mesher.config_builder import build_from_config
+    from hornlab_mesher.errors import UserRefusal
+
+    path = tmp_path/'horn.msh'
+    with pytest.raises(UserRefusal) as refusal:
+        build_from_config(_folded(20), path)
+    assert f'{refusal.value.user_message} {refusal.value.next_step}' == FOLD_TEXT
+    assert 'CAD bore and shell nearly touch or cross' in str(refusal.value)
+    assert not path.exists()
+    assert build_from_config(_folded(0) | {'mode': 'bare'}, path).n_triangles > 0
+    assert build_from_config(_folded(20, tmax=.8), path).n_triangles > 0
+
+
+def test_other_wall_crossings_keep_their_message_and_only_useful_advice(monkeypatch):
+    from types import SimpleNamespace
+    import hornlab_mesher.wall_crossing as wc
+    from hornlab_mesher.mesher import WallCrossingError
+
+    crossing = WallCrossingError('CAD crossing (context). Try a thinner wall. Mesh resolution cannot help.')
+    crossing.thinner_wall_advice = ' Try a thinner wall.'
+    wrapped = MesherError(f'mesh build failed: {crossing}')
+    wrapped.__cause__ = crossing
+    depth = np.zeros((2, 5, 3))
+    depth[:, :, 2] = [0, 1, 2, 3, 2.5]
+    folded = SimpleNamespace(inner_points=depth, wall_thickness_mm=4)
+    outcome = {}
+    monkeypatch.setattr(wc, '_wall_crosses', lambda geometry, stations=None: outcome[geometry.wall_thickness_mm, stations])
+
+    def explain(formula='R-OSSE'):
+        return wc.explain_wall_crossing(wrapped, SimpleNamespace(geometry=folded, formula=formula),
+                                        lambda wall: SimpleNamespace(geometry=SimpleNamespace(wall_thickness_mm=wall)))
+
+    # Still crossing without the fold: the fold is not the cause.
+    outcome.update({(4, None): True, (4, 4): True, (2.0, None): True})
+    assert str(explain()) == 'mesh build failed: CAD crossing (context). Mesh resolution cannot help.'
+    assert isinstance(explain(), MesherError)
+    outcome[2.0, None] = False
+    assert explain() is None
+    # Truncation limit exists on R-OSSE only.
+    outcome[4, 4] = False
+    assert explain('ICW') is None
+    # Nothing to go by.
+    outcome[4, None] = False
+    assert explain() is None
+    assert wc.explain_wall_crossing(MesherError('another failure'), None, None) is None

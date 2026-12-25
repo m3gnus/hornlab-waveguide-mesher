@@ -329,7 +329,7 @@ def validate_shell_facets(points, triangles, surfaces, physical, groups,
     physical groups and triangle counts, and survive the output sliver filter.
     """
     import gmsh
-    from .mesher import MesherError
+    from .mesher import MesherError, WallCrossingError
 
     start = time.monotonic()
     inner_ids = np.flatnonzero(np.isin(surfaces, groups.get('inner', ())))
@@ -374,12 +374,14 @@ def validate_shell_facets(points, triangles, surfaces, physical, groups,
     if np.isfinite(clearance):
         stats['cad_clearance_mm'] = clearance
     if local_clearance < threshold:
-        raise MesherError(
+        advice = (f' Try reducing wall_thickness_mm (suggested {wall_mm*.5:.6g} mm), then rebuild and '
+                  'check CAD clearance; this is not a guaranteed remedy.')
+        crossing = WallCrossingError(
             f'free-standing CAD bore and shell nearly touch or cross '
             f'(local clearance {local_clearance:.6g} mm at crossing; {len(pairs)} prohibited emitted facet pairs; '
-            f'{context}). Try reducing wall_thickness_mm '
-            f'(suggested {wall_mm*.5:.6g} mm), then rebuild and check CAD clearance; '
-            'this is not a guaranteed remedy. Mesh resolution cannot restore CAD clearance.')
+            f'{context}).{advice} Mesh resolution cannot restore CAD clearance.')
+        crossing.thinner_wall_advice = advice
+        raise crossing
 
     original = triangles.copy()
     def guard(adjacent, proposed):

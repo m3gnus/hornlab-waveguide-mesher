@@ -68,6 +68,12 @@ class MesherError(Exception):
     _surface_fit_failure = False
 
 
+class WallCrossingError(MesherError):
+    """The CAD bore and outer wall touch or cross, whatever the mesh resolution."""
+
+    thinner_wall_advice = ""
+
+
 class _DensityEstimateReady(Exception):
     """Stop the shared build after density configuration, before generation."""
 
