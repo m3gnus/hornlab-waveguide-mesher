@@ -358,7 +358,7 @@ def read_ath_text_values(
         _constant(profile, key, key if block is None else f"{block}.{key}")
     if formula == "R-OSSE":
         _constant(profile, "tmax", f"{block}.tmax", positive=True)
-    elif min(_values(flat.get("Slot.Length", "0")), default=0.0) < 0:
+    elif min(_values(flat.get("Slot.Length", "0")), default=0.0) < -1e-9:  # a formula may miss 0 by a rounding error
         raise ath_refusal(f"Slot.Length = {flat['Slot.Length']} is below 0, and a match with ATH has not been shown "
                           "for that on an OSSE horn; use 0 or more")
     return reader.notes

@@ -144,6 +144,11 @@ def test_values_are_read_as_ath_reads_them(flat: dict[str, str], expected: dict[
     assert all(key in flat and value == flat[key] for key, value, _note in notes)
 
 
+def test_a_slot_formula_that_comes_out_as_zero_is_no_slot() -> None:
+    np.testing.assert_allclose(_wall(parse_text_config(OSSE % "" + "Slot.Length = cos(p)^2+sin(p)^2-1\n")),
+                               _wall(parse_text_config(OSSE % "")), rtol=0, atol=1e-9)
+
+
 def test_a_setting_ath_does_not_use_is_named_and_changes_nothing(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.WARNING):
         config = parse_text_config(ROSSE % "  L = 90\n" + "GCurve.Type = 1\nGCurve.Width = 300\nMorph.Rate = 4\n")

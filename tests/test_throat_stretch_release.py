@@ -16,7 +16,7 @@ from hornlab_mesher import config_builder as cb
 from hornlab_mesher.builders.osse_waveguide import _osse_params
 from hornlab_mesher.builders.rosse_waveguide import _rosse_params
 from hornlab_mesher.config_parser import ConfigError, parse_text_config
-from hornlab_mesher.text_import import TEXT_IMPORT_VERSION_KEY, TEXT_IMPORT_VERSION
+from hornlab_mesher.text_import import TEXT_IMPORT_VERSION_KEY
 from hornlab_mesher.text_import import ATH_AXIAL_RULE_KEY, ATH_AXIAL_CURRENT, ATH_AXIAL_LEGACY
 from hornlab_mesher.text_import import ATH_DEFAULT_CORNER_SEGMENTS
 from hornlab_mesher.profile_sampling import ath_angular_segments
@@ -37,6 +37,17 @@ DORMANT = [{}, {'s1': 0, 's2': 0.2}, {'s1': 0.5, 's2': 0}, {'s1': 0}, {'s2': 0.2
 # (fixtures/ath_import/ath-v2025-12), and the importer now does too. A text
 # import that omits s may differ from the captured base in s only.
 _SUPPLIES_S = re.compile(r'^[ \t]*(?:Term\.)?s[ \t]*=', re.M)
+
+# These captures hold the settings as they were read before new imports were read
+# as ATH reads them. A saved design still is; new imports are compared with ATH's
+# walls in test_ath_reference_parity.py and test_ath_match_or_refuse.py.
+SAVED_VERSION = 'ath-2026-09a-v4'
+
+
+def _saved(text):
+    stamped = f'; Waveguide Generator geometry-interpretation: {SAVED_VERSION}\n' + text
+    # A saved file without a simulation type is free-standing; the captures are not.
+    return stamped if 'SimType' in text or 'Enclosure' in text else stamped + '\nABEC.SimType = 1\n'
 
 
 def _measured_s_default(text, formula, *expected):
@@ -247,9 +258,9 @@ def test_native_and_text_normalization_equal_captured_base(family, dormant):
     native['profile'].update(dormant)
     _assert_base_equal(cb.build_geometry_params(native)[0], captured['native_params'])
     text = captured['text'].replace('\n}', ''.join(f'\n{k} = {v}' for k, v in dormant.items()) + '\n}')
-    parsed = parse_text_config(text)
-    assert parsed == parse_text_config(captured['text'])
-    expected_params = {**captured['text_params'], TEXT_IMPORT_VERSION_KEY: TEXT_IMPORT_VERSION,
+    parsed = parse_text_config(_saved(text))
+    assert parsed == parse_text_config(_saved(captured['text']))
+    expected_params = {**captured['text_params'], TEXT_IMPORT_VERSION_KEY: SAVED_VERSION,
                        ATH_AXIAL_RULE_KEY: ATH_AXIAL_CURRENT}
     _measured_s_default(text, parsed['formula'], expected_params)
     _current_ath_sampling(text, expected_params)
@@ -298,13 +309,13 @@ def test_import_corpus_equal_base_except_documented_rotation_changes(case):
         with pytest.raises(ConfigError, match=r'unsupported item.*\bRot\b'):
             parse_text_config(text)
         return
-    parsed = parse_text_config(text)
+    parsed = parse_text_config(_saved(text))
     params = cb.build_geometry_params(parsed)[0]
     expected_parsed, expected_params = copy.deepcopy(case['parsed']), dict(case['params'])
     # Retain every captured numeric/structural expectation and explicitly
     # account for the persisted import interpretation introduced afterward.
-    expected_parsed[TEXT_IMPORT_VERSION_KEY] = TEXT_IMPORT_VERSION
-    expected_params[TEXT_IMPORT_VERSION_KEY] = TEXT_IMPORT_VERSION
+    expected_parsed[TEXT_IMPORT_VERSION_KEY] = SAVED_VERSION
+    expected_params[TEXT_IMPORT_VERSION_KEY] = SAVED_VERSION
     # Inline witnesses are unstamped; all captured archive configs echo
     # V2025-06. Account for provenance without changing geometry expectations.
     rule = ATH_AXIAL_CURRENT if 'text' in case else ATH_AXIAL_LEGACY
@@ -506,8 +517,8 @@ def test_absent_stretch_resolved_asdict_fields_state_and_repr_equal_base(family)
 
 @pytest.mark.parametrize('case', BASE['zero_imports'], ids=lambda c: c['text'].split('Slot.Length = ')[1])
 def test_evaluated_zero_import_result_equals_captured_base(case):
-    parsed = parse_text_config(case['text'])
-    expected = {**copy.deepcopy(case['parsed']), TEXT_IMPORT_VERSION_KEY: TEXT_IMPORT_VERSION,
+    parsed = parse_text_config(_saved(case['text']))
+    expected = {**copy.deepcopy(case['parsed']), TEXT_IMPORT_VERSION_KEY: SAVED_VERSION,
                 ATH_AXIAL_RULE_KEY: ATH_AXIAL_CURRENT}
     _measured_s_default(case['text'], parsed['formula'], expected['profile'])
     _assert_base_equal(parsed, expected)
@@ -518,11 +529,11 @@ def test_evaluated_zero_import_result_equals_captured_base(case):
 def test_inactive_composition_imports_equal_true_base(case, dormant):
     text = case['text'].replace('\n}', ''.join(f'\n{k} = {v}' for k, v in dormant.items()) + '\n}')
     expected = copy.deepcopy(case['parsed'])
-    expected[TEXT_IMPORT_VERSION_KEY] = TEXT_IMPORT_VERSION
+    expected[TEXT_IMPORT_VERSION_KEY] = SAVED_VERSION
     expected[ATH_AXIAL_RULE_KEY] = ATH_AXIAL_CURRENT
     if 'top_level_rot' in case:
         expected['profile']['rot'] = case['top_level_rot']
-    parsed = parse_text_config(text)
+    parsed = parse_text_config(_saved(text))
     _measured_s_default(text, parsed['formula'], expected['profile'])
     _assert_base_equal(parsed, expected)
 
