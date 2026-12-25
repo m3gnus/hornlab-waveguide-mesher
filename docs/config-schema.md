@@ -740,6 +740,8 @@ silently falls back to a default changes the mesh with nothing to show for it.
   edge; saved designs keep theirs. A new import without `Depth` gets ATH's box,
   from the mouth edge to 100 mm behind z = 0. It needs no other member in the
   `Mesh.Enclosure` block, but `ABEC.SimType = 2` when the block is empty.
+  Without `Spacing` a new import gets ATH's 10 mm margins; saved designs with a
+  `Depth` keep 25 mm.
 - Source: `Source.Shape` (translated from the ATH enum, where 1 = cap and
   2 = flat disc, to the internal 1 = cap / 0 = flat disc convention),
   `Source.Radius`, `Source.Curv`, `Source.Velocity` (direction enum: 1 is normal

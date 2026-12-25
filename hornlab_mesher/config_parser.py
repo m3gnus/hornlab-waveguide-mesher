@@ -1377,6 +1377,10 @@ def parse_text_config(content: str) -> dict[str, Any]:
         if config.get(TEXT_IMPORT_VERSION_KEY) == TEXT_IMPORT_VERSION:
             # ATH's box has sharp edges unless EdgeRadius is given.
             enclosure.setdefault("edge_mm", 0.0)
+        if imported_geometry and saved_geometry_version is None and "Dim" not in enc_items:
+            # ATH's margin where a file gives none; saved designs keep 25 mm.
+            for name in ("space_l_mm", "space_t_mm", "space_r_mm", "space_b_mm"):
+                enclosure.setdefault(name, 10.0)
         config["enclosure"] = enclosure
     lf_rows, lf_notes, quadrant_override = ath_enclosure_sources(
         enc_items, quadrants=config["mesh"].get("quadrants"))
