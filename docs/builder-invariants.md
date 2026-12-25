@@ -293,6 +293,11 @@ This names the patch/region, current requested throat/mouth/rear mm sizes and
 wall thickness, and suggests trying a smaller `wall_thickness_mm` then
 rechecking CAD clearance. The suggestion does not guarantee a valid design;
 mesh refinement cannot restore missing CAD clearance.
+`build_from_config` then looks at the sampled wall (`wall_crossing.py`). If an
+R-OSSE wall no longer crosses once the rows past the front-most station are left
+out, the folded mouth is the cause, and the refusal says so and names Bare shell
+and Truncation limit. Otherwise, if half the thickness still crosses, the
+thinner-wall suggestion is dropped.
 
 If safe repair leaves crossings, the build refuses and restores connectivity.
 The message names the implicated region, its z range and boundary patches,

@@ -16,7 +16,9 @@ contract and its bounded refusals.
 V3 alone selects the new R-OSSE station map, independently counted unrotated
 OSSE extension rows, axial override, R-OSSE rotation and transformed source
 curvature; v4 inherits them. V4 alone lets an R-OSSE Rectangle whose depth
-varies around the mouth take ATH's morph (see the table below). An explicit v2
+varies around the mouth take ATH's morph (see the table below), fits every
+automatic source cap to the first wall chord, and leaves an enclosure without
+`EdgeRadius` sharp. An explicit v2
 or v3 stamp never upgrades itself, and keeps its exact values and arithmetic.
 Fresh unstamped external inputs are new imports and select v4; they are distinct
 from rebuilding a saved stamped design. An owner must deliberately choose a

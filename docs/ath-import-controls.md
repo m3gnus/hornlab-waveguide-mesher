@@ -58,7 +58,17 @@ their existing behavior.
 
 ## Source and terminal validation
 
-With independent axial scaling, explicit extension counts, or active R-OSSE
+New v4 imports always use ATH's rule for the automatic source cap: the sphere
+radius is the mean throat radius over the sine of the mean angle of the first
+authored wall chords after transformation. A narrowing throat turns the cap
+inward unless `Source.Curv` says otherwise. So the cap follows
+`Mesh.LengthSegments`, as in ATH, and applies equally to `Mesh.RearShape = 3`
+and `Mesh.Roundover`. A straight throat keeps a flat source, where ATH writes an
+invalid cap. Known remainders: ATH uses the radius of the first profile when the
+throat is not round (.31 mm in the case measured), and `Mesh.ZMapPoints` puts
+the second row elsewhere (.05 mm).
+
+Saved v3 designs keep the older, narrower rule. With independent axial scaling, explicit extension counts, or active R-OSSE
 rotation, automatic source curvature uses the mean angle of the first
 authored wall chords after transformation. Density and preview LOD must not
 change that source. Explicit `Source.Radius` overrides the automatic radius;

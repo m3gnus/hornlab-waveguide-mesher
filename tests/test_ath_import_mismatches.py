@@ -233,9 +233,10 @@ def test_saved_rosse_morph_with_varying_depth_keeps_wg_morph(name, version):
 
 
 def test_rosse_superellipse_morph_uses_wg_morph():
-    # ATH V2026-09a builds no Superellipse morph on R-OSSE.
-    text = (FIXTURES / 'm3_rosse_morph.cfg').read_text().replace('Morph.TargetShape = 1', 'Morph.TargetShape = 3')
-    grid = _grid(parse_text_config(text))
+    # ATH builds none, so a file cannot ask for it. A user can, after importing.
+    cfg = config('m3_rosse_morph')
+    cfg['morph']['morphTarget'] = 3
+    grid = _grid(cfg)
     radius = np.hypot(grid[..., 0], grid[..., 1])
     assert np.all(radius.max(axis=1) <= radius[:, -1] + 1e-9)
     assert np.abs(grid[:, -1, :2]).max(axis=0) == pytest.approx([160, 160], abs=1e-9)

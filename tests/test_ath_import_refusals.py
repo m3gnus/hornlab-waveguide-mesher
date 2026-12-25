@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from hornlab_mesher.config_builder import build_geometry_params
+from hornlab_mesher.config_builder import build_geometry_params, resolve_geometry
 from hornlab_mesher.config_parser import ConfigError, parse_text_config
 from hornlab_mesher.profile_formulas import calculate_osse, calculate_osse_curve
 from hornlab_mesher.text_import import TEXT_IMPORT_VERSION_KEY
@@ -718,3 +718,39 @@ def test_ath_09a_stamped_text_follows_ath_for_noop_items(extra):
     stamp = "; Waveguide Generator geometry-interpretation: ath-2026-09a-v2\n"
     assert parse_text_config(stamp + _rosse() + extra) == parse_text_config(stamp + _rosse())
     assert parse_text_config(stamp + _rosse("  Rot = 30\n")) == parse_text_config(stamp + _rosse())
+
+
+BOX = "Mesh.Enclosure = {\n  Depth = 200\n%s}\n"
+
+
+@pytest.mark.parametrize("margins", ["", "  Spacing = 30,30,30,30\n"])
+def test_an_omitted_edge_radius_is_ath_s_sharp_edge_on_new_imports_only(margins: str) -> None:
+    text = FLAT_OSSE + BOX % margins
+    assert resolve_geometry(parse_text_config(text)).geometry.enclosure.edge_mm == 0
+    stated = FLAT_OSSE + BOX % (margins + "  EdgeRadius = 12\n")
+    assert resolve_geometry(parse_text_config(stated)).geometry.enclosure.edge_mm == 12
+    # 18 mm is what these saved designs were built with when Spacing is absent.
+    for version in ("ath-2026-09a-v3", "ath-2026-09a-v2", "ath-2026-08c-v1", "native-v1"):
+        saved = parse_text_config(f"; Waveguide Generator geometry-interpretation: {version}\n" + text)
+        assert resolve_geometry(saved).geometry.enclosure.edge_mm == (0 if margins else 18)
+
+
+@pytest.mark.parametrize("shape", ["3", "3.0", "2+1"])
+def test_a_morph_shape_ath_does_not_have_is_refused_on_new_imports(shape: str) -> None:
+    text = FLAT_OSSE + f"Morph.TargetShape = {shape}\nMorph.TargetWidth = 300\nMorph.TargetHeight = 200\n"
+    with pytest.raises(ConfigError, match=r"Morph\.TargetShape = 3 is not supported: ATH knows 0 .*1 .*2 "):
+        parse_text_config(text)
+    saved = parse_text_config("; Waveguide Generator geometry-interpretation: ath-2026-09a-v3\n" + text)
+    assert saved["morph"]["morphTarget"] in (3, shape)
+
+
+def test_ignored_items_reach_the_caller_as_well_as_the_log(caplog) -> None:
+    from hornlab_mesher.config_parser import collect_ignored_ath_items
+
+    text = FLAT_OSSE + "Output.STL = 1\nReport = {\n Title = x\n}\n"
+    with collect_ignored_ath_items() as items:
+        config = parse_text_config(text)
+    assert [(name, value) for name, value, _ in items] == [("Output.STL", "1"), ("Report", "")]
+    assert all(reason in caplog.text for _, _, reason in items)
+    assert parse_text_config(text) == config
+    assert len(items) == 2

@@ -665,7 +665,8 @@ Fresh external imports select `ath-2026-09a-v4`. Explicit saved v2 and v3 stamps
 and persisted v2 and v3 dictionaries keep their version without migration. V3 inherits
 the v2 defaults below, and enables the ATH transform/sampling corrections
 in [ATH import controls](ath-import-controls.md). V4 inherits v3 and adds ATH's
-rectangle morph on an R-OSSE whose depth varies slightly around the mouth.
+rectangle morph on an R-OSSE whose depth varies slightly around the mouth, its
+automatic source cap and its sharp enclosure edge.
 Switching an existing design to a newer stamp is an explicit geometry change;
 loading it never switches the stamp.
 
@@ -720,7 +721,8 @@ Imported text mappings include:
 - Morph: `Morph.*`, `MORPH.*`, `[Morph]`, and `[MORPH]` for
   `Morph.TargetShape`, `Morph.TargetWidth`, `Morph.TargetHeight`,
   `Morph.CornerRadius`, `Morph.Rate`, `Morph.FixedPart`, and
-  `Morph.AllowShrinkage` (which accepts ATH boolean literals).
+  `Morph.AllowShrinkage` (which accepts ATH boolean literals). New imports
+  refuse `Morph.TargetShape = 3`: ATH builds no morph for it.
 - Guiding curve: `GCurve.*`, `GCURVE.*`, `[GCurve]`, and `[GCURVE]`.
 
 Names outside those two namespaces' ATH vocabularies — `Morph.Width`,
@@ -734,7 +736,8 @@ silently falls back to a default changes the mesh with nothing to show for it.
 - Enclosure: `Mesh.Enclosure.Depth`, `EdgeRadius`, `EdgeType`,
   `FrontResolution`, `BackResolution`, and `Spacing` as four comma-separated
   margins in +x,+y,-x,-y order under v2; saved v1/native CFGs keep
-  left/top/right/bottom order.
+  left/top/right/bottom order. Without `EdgeRadius` v4 imports get ATH's sharp
+  edge; saved designs keep theirs.
 - Source: `Source.Shape` (translated from the ATH enum, where 1 = cap and
   2 = flat disc, to the internal 1 = cap / 0 = flat disc convention),
   `Source.Radius`, `Source.Curv`, `Source.Velocity` (direction enum: 1 is normal

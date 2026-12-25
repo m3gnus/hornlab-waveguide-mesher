@@ -6,7 +6,9 @@ import ast
 import json
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation
 from difflib import get_close_matches
 from pathlib import Path
@@ -149,6 +151,12 @@ def _eval_constant_param(value: Any) -> float:
             raise ath_refusal("azimuth-varying expression")
     return eval_param(value)
 
+
+def _is_constant(value: Any, expected: float) -> bool:
+    try:
+        return value is not None and _eval_constant_param(value) == expected
+    except (SyntaxError, TypeError, ValueError, ArithmeticError):
+        return False
 
 
 def ath_profile_members(declarations: Iterable[Mapping[str, str]]) -> dict[str, str]:
@@ -371,8 +379,29 @@ def _ath_item_ignored(name: str, *, block: bool) -> bool:
     return _ath_ignore_reason(name, block=block) is not None
 
 
+_IGNORED_ITEMS: ContextVar[list[tuple[str, str, str]] | None] = ContextVar("ignored_ath_items", default=None)
+
+
+@contextmanager
+def collect_ignored_ath_items() -> Iterator[list[tuple[str, str, str]]]:
+    """Also hand the caller every item the log calls ignored: name, value, reason.
+
+    A block's value is empty. The log goes to a server's operator; an
+    application needs the names to tell its user.
+    """
+    items: list[tuple[str, str, str]] = []
+    token = _IGNORED_ITEMS.set(items)
+    try:
+        yield items
+    finally:
+        _IGNORED_ITEMS.reset(token)
+
+
 def _report_ignored_ath_item(name: str, reason: str, *, value: str | None = None, block: bool = False) -> None:
     """One diagnostic format for every deliberately unused ATH item."""
+    collected = _IGNORED_ITEMS.get()
+    if collected is not None:
+        collected.append((name, value or "", reason))
     written = name + (" = {...} (whole subtree)" if block else f" = {value}" if value is not None else "")
     logger.warning("[hornlab-mesher] ignoring %s: %s", written, reason)
 
@@ -1148,6 +1177,11 @@ def parse_text_config(content: str) -> dict[str, Any]:
         **blocks.get("MORPH", {}),
     }
     morph = mapped(morph_items, _MORPH_KEY_MAP)
+    if (imported_geometry and saved_geometry_version is None
+            and _is_constant(morph.get("morphTarget"), 3)):
+        # ATH V2026-09a builds the horn without a morph for this value.
+        raise ath_refusal("Morph.TargetShape = 3 is not supported: ATH knows 0 (none), 1 (rectangle) and "
+                          "2 (circle), and builds no morph for 3")
     if "morphTarget" in morph and imported_geometry:
         # ATH default Morph.CornerRadius is 35, not 0 (Ath 4.8.2 User Guide 4.1.2).
         morph.setdefault("morphCorner", 35)
@@ -1340,6 +1374,9 @@ def parse_text_config(content: str) -> dict[str, Any]:
     if gcurve:
         config["gcurve"] = gcurve
     if enclosure:
+        if config.get(TEXT_IMPORT_VERSION_KEY) == TEXT_IMPORT_VERSION:
+            # ATH's box has sharp edges unless EdgeRadius is given.
+            enclosure.setdefault("edge_mm", 0.0)
         config["enclosure"] = enclosure
     lf_rows, lf_notes, quadrant_override = ath_enclosure_sources(
         enc_items, quadrants=config["mesh"].get("quadrants"))
