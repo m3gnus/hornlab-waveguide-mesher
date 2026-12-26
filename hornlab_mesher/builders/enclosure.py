@@ -1260,6 +1260,46 @@ def _quadrant_for_curve(
     return sx, sy
 
 
+def _baffle_seam_crosses_mouth(
+    mouth_curves: list[int], *, along: int, axis: float, edge: float,
+) -> bool:
+    """Whether a straight baffle seam would cut through the horn mouth.
+
+    The two sectors of a half model meet on a seam from the mouth to the box
+    edge at ``edge`` on axis ``along``. It ends at ``axis`` on the other axis,
+    but starts where two mouth curves join, which on an off-centre mouth is
+    elsewhere. The mouth may bulge across that slanted line, and a baffle
+    sector bounded by both then crosses itself and cannot be meshed.
+    """
+
+    gmsh = require_gmsh()
+    across = 1 - along
+    ends = [
+        np.asarray(gmsh.model.getValue(0, point, []))
+        for curve in mouth_curves for point in _curve_endpoints(curve)
+    ]
+    start = min(
+        (end for end in ends if end[along] * edge > 0.0),
+        key=lambda end: (abs(end[across] - axis), -abs(end[along])),
+        default=None,
+    )
+    if start is None:
+        return False
+    rise = float(axis) - start[across]
+    if abs(rise) <= 1.0e-6:
+        return False
+    for curve in mouth_curves:
+        low, high = gmsh.model.getParametrizationBounds(1, curve)
+        parameters = np.linspace(low[0], high[0], 257)
+        points = np.asarray(gmsh.model.getValue(1, curve, parameters)).reshape(-1, 3)
+        t = (points[:, across] - start[across]) / rise
+        seam = start[along] + t * (edge - start[along])
+        outside = (points[:, along] - seam) * np.sign(edge) > 1.0e-6
+        if np.any(outside & (t > 0.0) & (t <= 1.0) & (points[:, along] * edge > 0.0)):
+            return True
+    return False
+
+
 def _merge_enclosure_parts(parts: list[dict[str, Any]], bounds: dict[str, float]) -> dict[str, Any]:
     return {
         "dimtags": [dimtag for part in parts for dimtag in part["dimtags"]],
@@ -1537,6 +1577,17 @@ def _build_enclosure_box(
             raise NotImplementedError("Open-domain enclosure currently supports only rounded-rectangle plan_type=1.")
         sector_axis_x = 0.0 if x_open else 0.5 * (x_min + x_max)
         sector_axis_y = 0.0 if y_open else 0.5 * (bounds["y_min"] + bounds["y_max"])
+        # An off-centre mouth can bulge across the seam to the middle of the
+        # box. Then divide at the origin, where the wall's own curves meet, as
+        # the full model does.
+        if not x_open and _baffle_seam_crosses_mouth(
+            mouth_curves, along=1, axis=sector_axis_x, edge=by1 - edge_depth
+        ):
+            sector_axis_x = 0.0
+        if not y_open and _baffle_seam_crosses_mouth(
+            mouth_curves, along=0, axis=sector_axis_y, edge=bx1 - edge_depth
+        ):
+            sector_axis_y = 0.0
         # A reduced grid covers one or two quadrants: quarter -> Q1; half about
         # the xz plane (quadrants 12) -> Q1+Q2; half about the yz plane
         # (quadrants 14) -> Q1+Q4. Build one rounded-rectangle sector per

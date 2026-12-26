@@ -47,3 +47,14 @@ def test_box_meets_the_whole_mouth_of_a_horn_with_uneven_depth(
 ):
     config = _config(quadrants, length=length, preserve_grid=preserve_grid)
     _assert_open_only_on_cut(config, tmp_path / "uneven.msh", cut_axis)
+
+
+@pytest.mark.parametrize("quadrants,angle,cut_axis", [
+    ("14", "45-9*sin(p)", 0),
+    ("14", "45+9*sin(p)", 0),
+    ("12", "45-9*cos(p)", 1),
+])
+def test_half_box_around_an_off_centre_mouth_has_its_whole_baffle(
+    tmp_path, quadrants, angle, cut_axis,
+):
+    _assert_open_only_on_cut(_config(quadrants, angle=angle), tmp_path / "half.msh", cut_axis)
