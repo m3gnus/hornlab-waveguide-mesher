@@ -50,9 +50,11 @@ def test_scalar_array_and_refined_consumers_share_the_same_cut():
                                rtol=0, atol=.001)
 
 
-def test_old_axial_rule_cannot_acquire_the_new_cut():
+def test_only_a_new_import_of_an_older_file_acquires_the_cut():
     cfg = config()
     cfg['_athAxialSamplingRule'] = 'ath-v2025-06'
+    build_geometry_params(cfg)  # ATH V2025-06 cuts this horn as V2026-09a does
+    cfg['_textImportVersion'] = 'ath-2026-09a-v4'
     with pytest.raises(ValueError, match='current ATH axial sampling rule'):
         build_geometry_params(cfg)
 

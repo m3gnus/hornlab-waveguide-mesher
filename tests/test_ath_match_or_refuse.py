@@ -51,7 +51,8 @@ def test_reopening_an_import_with_its_stamp_keeps_the_wall(name: str) -> None:
     assert config[TEXT_IMPORT_VERSION_KEY] == TEXT_IMPORT_VERSION == "ath-2026-09a-v5"
     if name not in {"leading_numbers_and_limits", "names_ath_passes_over", "older_flat_extension_rows",
                     "superformula_list", "superformula_members"}:  # a saved design holds what ATH read, not the author's text
-        np.testing.assert_array_equal(_wall(parse_text_config(STAMP.format(TEXT_IMPORT_VERSION) + _text(name))),
+        echo = OLDER if name == "older_flat" else ""  # as Waveguide Generator writes it
+        np.testing.assert_array_equal(_wall(parse_text_config(STAMP.format(TEXT_IMPORT_VERSION) + echo + _text(name))),
                                       _wall(config))
 
 
@@ -193,11 +194,11 @@ def test_a_shape_factor_formula_that_comes_out_as_zero_is_zero() -> None:
     np.testing.assert_allclose(rounded, zero, rtol=0, atol=1e-9)
 
 
-def test_a_saved_design_that_states_its_sampling_rule_keeps_it() -> None:
-    flat = STAMP.format(TEXT_IMPORT_VERSION) + "OSSE = {\n}\n" + _text("older_flat")
-    newer = _wall(parse_text_config(_text("older_flat").replace("Mesh.Quadrants", "_athAxialSamplingRule = ath-v2025-12+\nMesh.Quadrants")
-                                    .join((STAMP.format(TEXT_IMPORT_VERSION) + "OSSE = {\n}\n", ""))))
-    assert not np.allclose(newer, _wall(parse_text_config(flat)))
+def test_a_saved_design_keeps_the_sampling_rule_it_states() -> None:
+    def saved(echo: str) -> np.ndarray:
+        return _wall(parse_text_config(STAMP.format(TEXT_IMPORT_VERSION) + echo + "OSSE = {\n}\n" + _text("older_flat")))
+    newer = saved("")
+    assert not np.allclose(newer, saved(OLDER))
     np.testing.assert_allclose(newer, _wall(parse_text_config((OSSE % "") + "Mesh.AngularSegments = 32\nMesh.LengthSegments = 10\n"
                                                               "Mesh.Quadrants = 1234\n")), rtol=0, atol=1e-9)
 

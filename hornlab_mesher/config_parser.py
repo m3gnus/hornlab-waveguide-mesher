@@ -788,10 +788,6 @@ def parse_text_config(content: str) -> dict[str, Any]:
     blocks, flat, nested = _parse_ath_blocks(
         content, merge_profiles=imported_geometry and saved_geometry_version is None,
     )
-    # A writer that states the sampling rule itself has the last word.
-    if (saved_geometry_version == TEXT_IMPORT_VERSION and "_athAxialSamplingRule" not in flat and not any(blocks.get(name) for name in _PROFILE_BLOCKS)
-            and any(key in flat for key in ("Coverage.Angle", "Length", "Term.n"))):
-        axial_rule, ath_version = ath_axial_sampling_rule(content, flat_form=True)
     if imported_geometry and saved_geometry_version is None:
         from .text_import import ath_osse_block_noops
 

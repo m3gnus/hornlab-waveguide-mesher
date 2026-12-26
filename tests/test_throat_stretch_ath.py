@@ -132,7 +132,8 @@ def test_unmeasured_stretch_compositions_refused(extra):
 @pytest.mark.parametrize("coefficient", ["0.5"])
 def test_unmeasured_flat_slot_stretch_refused(coefficient):
     with pytest.raises(ConfigError, match="OSSE Slot.Length.*unverified"):
-        parse_text_config(f"Length = 160\nCoverage.Angle = 40\ns1 = {coefficient}\ns2 = 0.2\nSlot.Length = 8")
+        parse_text_config("; Waveguide Generator geometry-interpretation: ath-2026-09a-v4\n"
+                          f"Length = 160\nCoverage.Angle = 40\ns1 = {coefficient}\ns2 = 0.2\nSlot.Length = 8")
 
 
 def test_unmeasured_rosse_rot_stretch_refused():

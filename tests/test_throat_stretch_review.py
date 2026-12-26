@@ -174,13 +174,16 @@ def test_no_coefficient_expression_can_reach_a_consumer(path, key, value, compan
     assert not list(tmp_path.iterdir())
 
 
+SAVED = '; Waveguide Generator geometry-interpretation: ath-2026-09a-v4\n'
+
+
 @pytest.mark.parametrize('family', ['OSSE', 'R-OSSE'])
 @pytest.mark.parametrize('key', ['s1', 's2'])
 @pytest.mark.parametrize('value', ['0*p', 'sin(p)^2-sin(p)^2', '1/0', '0.5+cos(p)^2'])
 def test_text_expressions_and_native_json_refuse_consistently(family, key, value, tmp_path):
     length = 'L = 160' if family == 'OSSE' else 'R = 200'
     with pytest.raises(ConfigError, match='per-azimuth throat stretch is not supported yet'):
-        parse_text_config(f'{family} = {{\n{length}\ns1 = 0\ns2 = 0\n{key} = {value}\n}}')
+        parse_text_config(SAVED + f'{family} = {{\n{length}\ns1 = 0\ns2 = 0\n{key} = {value}\n}}')
     config = {'mode': 'bare', 'profile': {'formula': family, key: value}}
     file = tmp_path / 'native.json'
     file.write_text(json.dumps(config))
@@ -261,7 +264,7 @@ COMPOSITIONS = [
 def test_text_and_native_composition_refusals_have_identical_errors(path, section, family, profile, guide, extra, tmp_path):
     length = 'L = 160' if family == 'OSSE' else 'R = 200'
     with pytest.raises(ConfigError) as imported:
-        parse_text_config(f'{family} = {{\n{length}\ns1 = .5\ns2 = .2\n}}\n{extra}')
+        parse_text_config(SAVED + f'{family} = {{\n{length}\ns1 = .5\ns2 = .2\n}}\n{extra}')
     config = {'formula': family, 'mode': 'bare', section: {'s1': .5, 's2': .2, **profile}, 'gcurve': guide}
     with pytest.raises(ConfigError) as native:
         consume(path, config, tmp_path)
