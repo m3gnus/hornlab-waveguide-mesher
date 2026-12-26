@@ -47,3 +47,10 @@ def test_a_report_that_is_never_closed_takes_the_rest_of_the_file():
     assert parse_text_config(OSSE + "Report = {\n Title = x\nRot = 7\n") == parse_text_config(OSSE)
     with pytest.raises(ConfigError, match="never closed"):
         parse_text_config(OSSE.replace("}\n", ""))
+
+
+@pytest.mark.parametrize("line", ["Morph.Size = {202, 350}", "Mesh.Enclosure = { Depth = 3 }", "Foo = {2} ; note"])
+def test_a_value_in_braces_is_refused_because_ath_loses_the_rest_of_the_file(line):
+    with pytest.raises(ConfigError, match="puts a brace"):
+        parse_text_config(line + "\n" + OSSE)
+    parse_text_config("Report = {\n x = {1,2}\n}\n" + OSSE)  # ATH passes over it there

@@ -118,6 +118,9 @@ def check_ath_text_characters(content: str) -> None:
 
     ATH stops at it or reads the number as 0, and in a name it passes over the
     setting. The text readers would take it for an ordinary space or digit.
+
+    Also refuse a value that starts with a brace: ATH opens a block there and
+    takes the settings after it into that block.
     """
     blocks: list[str] = []
     for line in content.removeprefix("\ufeff").split("\n"):
@@ -127,6 +130,10 @@ def check_ath_text_characters(content: str) -> None:
             blocks = blocks[:-1]
         elif equals and value.strip() == "{":
             blocks.append(name.strip())
+        elif equals and value.strip().startswith("{") and not any(block.startswith(_FREE_TEXT) for block in blocks):
+            raise ath_refusal(f"The line {' '.join(setting.split())} puts a brace {{ before its value. ATH starts a block "
+                              "there and does not use the settings after it. Write the value without braces, or put each "
+                              "setting of a block on a line of its own")
         if (not equals or any(block.startswith(_FREE_TEXT) for block in (*blocks, name.strip()))):
             continue
         if any(ord(char) > 127 and (char.isspace() or char.isdigit()) or char in _INVISIBLE for char in setting):
