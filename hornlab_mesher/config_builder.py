@@ -1371,6 +1371,13 @@ def build_geometry_params(config: Mapping[str, Any], *, _native_expressions: boo
                 ),
             }
         )
+        if (uses_v5_text_import_geometry(config)
+                and eval_param(_pick(profile, config, names=("throatProfile",), default=1), 0.0, 1.0) == 3):
+            # Designs saved before V5 were built as OS-SE whatever they say here, and keep that shape.
+            common["throatProfile"] = 3
+            for name in ("circArcRadius", "circArcTermAngle"):
+                if _has_any(profile, config, names=(name,)):
+                    common[name] = _scalar_or_expr(profile, config, names=(name,), default=0.0)
     elif formula == "FREEFORM":
         if _has_any(profile, config, names=("overshootPolicy",)):
             # Dropped silently here while build_freeform_geometry refuses it,

@@ -83,6 +83,8 @@ def _circular_arc_center(
             p,
             1.0,
         )
+        if uses_v5_text_import_geometry(params):
+            term_angle = 90.0 - term_angle  # ATH measures it from the plane of the mouth
         tangent_angle = math.radians(term_angle)
         tx = math.cos(tangent_angle)
         ty = math.sin(tangent_angle)

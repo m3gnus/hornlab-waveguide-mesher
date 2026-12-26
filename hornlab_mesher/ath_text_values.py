@@ -70,14 +70,21 @@ _FORMULA_NAMES = frozenset(
 _LONG_NAMES = ("Length", "Coverage.Angle", "Throat.Angle", "Throat.Diameter", "OS.k", "OS.h", "Term.s", "Term.n",
                "Term.q", "Term.k")
 _SHORT_NAMES = ("L", "R", "r0", "a", "a0", "k", "s", "n", "q", "h", "r", "m", "b", "tmax")
+_PROFILE_CHOICE = ("Throat.Profile", "CircArc.Radius", "CircArc.TermAngle")
 #: Horn settings this importer knows but ATH passes over in that place.
 _PASSED_OVER = {
-    "flat": ("OS.h", "Term.k", *_SHORT_NAMES),
-    "OSSE": (*_LONG_NAMES, "R", "h", "r", "m", "b", "tmax"),
-    "R-OSSE": (*_LONG_NAMES, "L", "h", "s", "n"),
+    "flat": ("OS.h", "Os.k", "Term.k", *_SHORT_NAMES),
+    "OSSE": (*_LONG_NAMES, *_PROFILE_CHOICE, "R", "h", "r", "m", "b", "tmax"),
+    "R-OSSE": (*_LONG_NAMES, *_PROFILE_CHOICE, "L", "h", "s", "n"),
 }
+#: The circle that Throat.Profile = 3 puts in place of the OS-SE curve.
+_ARC_FORMULAS = ("CircArc.Radius", "CircArc.TermAngle")
+#: What only shapes the OS-SE curve.
+_CURVE_SETTINGS = ("OS.k", "Term.s", "Term.n", "Term.q", "Slot.Length")
 #: A formula that means 0 may miss it by a rounding error.
 _BELOW_ZERO = -1e-9
+#: A circular arc this near to a right angle hangs on the last digits of ATH's arithmetic.
+_ARC_MARGIN_DEG = 1.0e-3
 _AZIMUTHS = tuple(math.radians(5 * i) for i in range(72))
 
 
@@ -412,6 +419,74 @@ def _constant(items: MutableMapping[str, str], key: str, name: str, *, positive:
         items[key] = _format(values[0])
 
 
+def _read_throat_profile(reader: _Reader, flat: MutableMapping[str, str]) -> bool:
+    """Whether a file without a profile block builds a circular arc."""
+    shape = _choice(flat, "Throat.Profile") if "Throat.Profile" in flat else 1
+    if shape not in {1, 3}:
+        raise ath_refusal(f"Throat.Profile = {flat['Throat.Profile']} is not supported: ATH knows 1 (OS-SE) and "
+                          "3 (circular arc), and builds no horn for another value")
+    if "Throat.Profile" in flat:
+        reader.choice(flat, "Throat.Profile", shape)
+    if shape == 1:
+        for key in _ARC_FORMULAS:
+            if key in flat:
+                reader.drop(flat, key, f"ATH uses {key} only with Throat.Profile = 3.")
+    return shape == 3
+
+
+def _read_circular_arc(reader: _Reader, flat: MutableMapping[str, str]) -> None:
+    """Check the arc that ATH draws through the throat and the mouth edge.
+
+    The arc leaves the mouth ``CircArc.TermAngle`` short of a right angle to
+    the axis, or has the radius ``CircArc.Radius``. ATH picks a branch of the
+    circle by its sign, which goes wrong when the wall turns past a right
+    angle or bends the other way; such arcs are refused.
+    """
+    for key in _CURVE_SETTINGS:
+        if key in flat:
+            reader.drop(flat, key, f"ATH does not use {key} with Throat.Profile = 3.")
+    for key in _ARC_FORMULAS:
+        if key in flat:
+            reader.formula(flat, key)
+    if _choice(flat, "GCurve.Type"):
+        raise ath_refusal("Throat.Profile = 3 with a guiding curve is not supported, because a match with ATH has not "
+                          "been shown for that. Set GCurve.Type to 0")
+    length, coverage = _values(flat.get("Length", "0")), _values(flat.get("Coverage.Angle", "45"))
+    if not length or not coverage or min(length) <= 0.0:
+        return  # refused with its own reason
+    fixed = _values(flat["CircArc.Radius"]) if "CircArc.Radius" in flat else []
+    ends = _values(flat.get("CircArc.TermAngle", "1"))
+    throat = (_leading_number(flat["Throat.Diameter"]) if "Throat.Diameter" in flat else 25.4) / 2.0
+    for index, (reach, angle) in enumerate(zip(length, coverage)):
+        if not 0.0 < angle < 90.0:
+            raise ath_refusal(f"Coverage.Angle = {flat['Coverage.Angle']} must stay between 0 and 90 degrees with "
+                              "Throat.Profile = 3")
+        half_chord = reach / math.cos(math.radians(angle)) / 2.0
+        if fixed:
+            if fixed[index] < half_chord:
+                raise ath_refusal(f"CircArc.Radius = {flat['CircArc.Radius']} is too small to reach from the throat to "
+                                  f"the mouth, and ATH builds no wall. Use more than {_format(math.ceil(half_chord))}")
+            half_turn = math.degrees(math.asin(half_chord / fixed[index]))
+            if angle + half_turn >= 90.0 - _ARC_MARGIN_DEG:
+                least = half_chord / math.sin(math.radians(90.0 - _ARC_MARGIN_DEG - angle))
+                raise ath_refusal(f"CircArc.Radius = {flat['CircArc.Radius']} turns the wall past a right angle at the "
+                                  f"mouth, and ATH then builds a broken wall. Use {_format(math.ceil(least) + 1)} or more")
+        else:
+            half_turn = 90.0 - ends[index] - angle
+            if ends[index] < _ARC_MARGIN_DEG or half_turn < _ARC_MARGIN_DEG:
+                raise ath_refusal(
+                    f"CircArc.TermAngle = {flat.get('CircArc.TermAngle', '1')} must stay above 0 and below 90 minus "
+                    "Coverage.Angle at every angle around the horn; ATH then builds a broken wall")
+        if angle - half_turn <= -90.0 + _ARC_MARGIN_DEG:
+            raise ath_refusal(f"Coverage.Angle = {flat['Coverage.Angle']} is too narrow at some angle for the circular arc of "
+                              "Throat.Profile = 3: the wall would start behind the throat")
+        # The lowest point of an arc that first runs inwards.
+        start = math.radians(angle - half_turn)
+        if start < 0.0 and throat - half_chord / math.sin(math.radians(half_turn)) * (1.0 - math.cos(start)) <= 0.0:
+            raise ath_refusal("The circular arc of Throat.Profile = 3 closes the horn behind its throat at some angle. "
+                              "Raise Coverage.Angle or CircArc.TermAngle")
+
+
 def _read_newer_settings(reader: _Reader, flat: MutableMapping[str, str],
                          block: tuple[str, MutableMapping[str, str]] | None) -> None:
     """Settings that ATH V2025-06 passes over and later versions apply."""
@@ -465,6 +540,12 @@ def read_ath_text_values(
             reader.drop(profile, key, f"ATH does not read {key} {where}, and this import does not either.",
                         name=key if block is None else f"{block}.{key}")
 
+    if block is not None:
+        # A profile block owns the whole horn: ATH does not read these beside it, whatever they say.
+        for key in (*_LONG_NAMES, "Os.k", *_PROFILE_CHOICE):
+            if key in flat and not (key == "Throat.Profile" and _leading_number(flat[key]) == 1):
+                reader.drop(flat, key, f"ATH does not read {key} beside the {block} block, and this import does not either.")
+    arc = block is None and _read_throat_profile(reader, flat)
     if block is None:
         for key in ("s1", "s2"):
             if key in flat:
@@ -498,6 +579,8 @@ def read_ath_text_values(
         if key in profile:
             reader.formula(profile, key, name=key if block is None else f"{block}.{key}")
 
+    if arc:
+        _read_circular_arc(reader, flat)
     shape = "OS.k" if block is None else "k"
     if formula == "OSSE" and min(_values(profile.get(shape, "1")), default=1.0) < _BELOW_ZERO:
         raise ath_refusal(f"{shape if block is None else f'{block}.{shape}'} = {profile[shape]} is below 0 at some angle: "

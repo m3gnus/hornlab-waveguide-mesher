@@ -659,8 +659,13 @@ def _reject_unsupported_ath_keys(
     profile_items: Mapping[str, str],
     mesh_items: Mapping[str, str],
     blocks: Mapping[str, Mapping[str, str]] = {},
+    *,
+    circular_arc: bool = False,
 ) -> None:
-    """Fail loudly on imported keys that change geometry we cannot build."""
+    """Fail loudly on imported keys that change geometry we cannot build.
+
+    ``circular_arc`` says that the caller builds ``Throat.Profile = 3``.
+    """
     # Multi-source ATH models (contour-drawn domes, secondary LF sources,
     # per-source velocity profiles) define driving surfaces this mesher cannot
     # build; a silent drop would mesh a default cap source instead of the
@@ -684,11 +689,13 @@ def _reject_unsupported_ath_keys(
         raise ath_refusal("multi-source ATH configs are not supported by this mesher "
             f"(saw {', '.join(multi_source_keys)}); only the single cap/disc throat source is implemented")
     throat_profile = _maybe_number(profile_items.get("Throat.Profile", flat.get("Throat.Profile")))
-    if throat_profile == 3 and not any(name in blocks for name in _PROFILE_BLOCKS):
+    if circular_arc:
+        pass
+    elif throat_profile == 3 and not any(name in blocks for name in _PROFILE_BLOCKS):
         raise ath_refusal("Throat.Profile = 3: active flat circular-arc import is not supported "
             "through preview, solve meshes and export. Default and high-angle profiles "
             "do not yet match ATH")
-    if throat_profile is not None and throat_profile != 1:
+    if throat_profile is not None and throat_profile != 1 and not circular_arc:
         raise ath_refusal(f"Throat.Profile = {throat_profile} is not supported; only the OS-SE profile (1) is implemented")
     rollback_keys = sorted(
         key
@@ -781,6 +788,8 @@ def parse_text_config(content: str) -> dict[str, Any]:
         v2_geometry = imported_geometry and saved_geometry_version != TEXT_IMPORT_V1
         v3_geometry = imported_geometry and (
             saved_geometry_version is None or text_import_at_least(saved_geometry_version, TEXT_IMPORT_V3))
+        v5_geometry = imported_geometry and (
+            saved_geometry_version is None or text_import_at_least(saved_geometry_version, TEXT_IMPORT_V5))
         axial_rule, ath_version = ath_axial_sampling_rule(content) if imported_geometry and saved_geometry_version != TEXT_IMPORT_V1 else (None, None)
     except ValueError as exc:
         if isinstance(exc, UserRefusal):
@@ -838,6 +847,9 @@ def parse_text_config(content: str) -> dict[str, Any]:
     profile_block: str | None = None
     profile_items: Mapping[str, str] = {}
     saved_profile_layers = saved_geometry_version is not None or not imported_geometry
+    # Since V5, and only without a profile block that owns the horn.
+    circular_arc = (v5_geometry and _maybe_number(flat.get("Throat.Profile")) == 3
+                    and not any(blocks.get(name) for name in _PROFILE_BLOCKS))
     if "R-OSSE" in blocks:
         formula = "R-OSSE"
         profile_block = "R-OSSE"
@@ -1024,6 +1036,9 @@ def parse_text_config(content: str) -> dict[str, Any]:
                 ),
             ),
         }
+        if circular_arc:
+            profile["throatProfile"] = 3
+            profile.update(mapped(flat, (("CircArc.Radius", "circArcRadius"), ("CircArc.TermAngle", "circArcTermAngle"))))
     else:
         profile = {
             **common_profile,
@@ -1252,7 +1267,7 @@ def parse_text_config(content: str) -> dict[str, Any]:
 
     nested_names = {path[-1]: {} for path in nested if not _ath_nested_ignored(path)
                     and not (len(path) == 2 and path[0] == "Mesh.Enclosure" and path[1] in ATH_LF_BLOCKS)}
-    _reject_unsupported_ath_keys(flat, profile_items, mesh_items, {**nested_names, **blocks})
+    _reject_unsupported_ath_keys(flat, profile_items, mesh_items, {**nested_names, **blocks}, circular_arc=circular_arc)
 
     try:
         validate_stretch_composition(
