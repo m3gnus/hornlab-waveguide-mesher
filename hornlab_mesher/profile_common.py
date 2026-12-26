@@ -67,6 +67,24 @@ def _fma_fallback(x: float, y: float, z: float) -> float:
     return float(Fraction(x) * Fraction(y) + Fraction(z))
 
 
+def _ath_transition_up(start: float, end: float, power: float, x: float) -> float:
+    """ATH's ``trwu``: 0 below ``start``, 1 from ``end`` on, and a power of a quarter sine between."""
+    if x < start:
+        return 0.0
+    if x >= end:  # also a plain step at ``start`` when ``end`` is not above it
+        return 1.0
+    return _bounded_pow(math.sin(math.pi / 2.0 * (x - start) / (end - start)), power)
+
+
+def _ath_transition_down(start: float, end: float, power: float, x: float) -> float:
+    """ATH's ``trwd``: 1 below ``start``, 0 from ``end`` on, and a power of a quarter cosine between."""
+    if x < start:
+        return 1.0
+    if x >= end:
+        return 0.0
+    return _bounded_pow(math.cos(math.pi / 2.0 * (x - start) / (end - start)), power)
+
+
 _EVAL_GLOBALS = {
     "__builtins__": {},
     "abs": abs,
@@ -100,6 +118,8 @@ _EVAL_GLOBALS = {
     "round": _c99_round,
     "scalbn": lambda x, exponent: math.ldexp(x, int(exponent)),
     "sf": _superformula,
+    "trwd": _ath_transition_down,
+    "trwu": _ath_transition_up,
     "pi": math.pi,
     "e": math.e,
 }

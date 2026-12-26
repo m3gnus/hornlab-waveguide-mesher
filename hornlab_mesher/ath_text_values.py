@@ -65,7 +65,7 @@ _BLOCK_FORMULAS = {
 _FORMULA_NAMES = frozenset(
     "p pi abs acos asin asinh atan atan2 atanh cbrt ceil copysign cos cosh deg erf erfc exp exp2 expm1 fdim "
     "floor fma fmod gamma hypot ldexp lgamma log log10 log1p log2 logb max min nearbyint nextafter pow rad remainder "
-    "round scalbn sf sin sinh sqrt tan tanh trunc".split())
+    "round scalbn sf sin sinh sqrt tan tanh trunc trwd trwu".split())
 
 _LONG_NAMES = ("Length", "Coverage.Angle", "Throat.Angle", "Throat.Diameter", "OS.k", "OS.h", "Term.s", "Term.n",
                "Term.q", "Term.k")
