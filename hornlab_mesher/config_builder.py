@@ -937,6 +937,9 @@ def build_geometry_params(config: Mapping[str, Any], *, _native_expressions: boo
     v3_defaults = imported_defaults and uses_v3_text_import_geometry(config)
     from .native_boundary import validate_native_boundary
     native_marker = validate_native_boundary(config)
+    if native_marker == "ATH-HORN-PARTS":
+        from .ath_horn_parts import configuration as horn_parts_configuration
+        return horn_parts_configuration(config)
     if native_marker is not None and _native_expressions:
         from .native_expressions import configuration as expression_configuration
         expressions = expression_configuration(config, lambda scalar: build_geometry_params(scalar, _native_expressions=False))
@@ -2597,7 +2600,7 @@ def resolve_geometry(
     requested_woofers = _section(config, "enclosure").get("woofers")
     hf_diaphragm = config.get("hf_diaphragm")
     if hf_diaphragm is not None and (any(key in params for key in
-            ("controlsAdapter", "terminatingArc", "sourceBody", "adapterAxialScale",
+            ("controlsAdapter", "terminatingArc", "sourceBody", "hornParts", "adapterAxialScale",
              "mouthRoundoverRadiusMm", "absoluteAxialScale"))
             or params.get("athRoundover") or params.get("athRearShape") == 3):
         raise control_refusal("this native terminal cannot attach a sketched HF diaphragm", "Diaphragm",
@@ -2605,6 +2608,9 @@ def resolve_geometry(
                               message="This horn cannot attach the HF sketch.")
     if requested_woofers and mode != "enclosure":
         raise control_refusal("enclosure.woofers requires enclosure mode", 'Mounting', 'Change Mounting to Waveguide in enclosure, or disable the woofers.', message='Woofers need an enclosure front baffle.')
+    if "hornParts" in params:
+        from .ath_horn_parts import resolve
+        return resolve(config, params, allow_large_mesh)
     if "controlsAdapter" in params:
         from .adapter_controls import resolve
         return resolve(config, params, allow_large_mesh)
@@ -2896,6 +2902,8 @@ def build_from_config(
         config.get("hf_diaphragm") is None
         and
         getattr(geometry, "controls_meridian", None) is None
+        and
+        getattr(geometry, "horn_parts", None) is None
         and
         getattr(geometry, "arc_meridian", None) is None
         and

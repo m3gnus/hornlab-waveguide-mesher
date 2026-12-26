@@ -101,6 +101,9 @@ def canonical_dimensions(
         model=CompositeMeridian.from_params(native_params[0])
         box=np.asarray(model.bounds)
         return {"mouth_opening":[2*model.reach]*2,"horn_overall":(box[1]-box[0]).tolist()}
+    if native == "ATH-HORN-PARTS":
+        from ..ath_horn_parts import HornParts, dimensions
+        return dimensions(HornParts.from_payload(native_params[0]["hornParts"]))
     if native == "SOURCE-DISK":
         from ..source_body import StandaloneSourceGeometry
         model=StandaloneSourceGeometry(**native_params[0]["sourceBody"])

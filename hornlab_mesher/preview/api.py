@@ -438,6 +438,9 @@ def build_preview_geometry(
     if "terminatingArc" in params:
         from .terminating_arc import build
         return build(params, options)
+    if "hornParts" in params:
+        from .ath_horn_parts import build
+        return build(params, options)
     if "sourceBody" in params:
         from .source_body import build
         return build(params, options)

@@ -48,6 +48,7 @@ PAYLOADS = {
     "roundover":{"mesh":{"mouth_roundover_radius_mm":5.}},
     "axial":{"axial_scale":1.2},
     "source_disk":{"source_body":{"radius_mm":18.,"outer_radius_mm":22.,"depth_mm":8.}},
+    "horn_parts":{"horn_parts":{"contract_revision":1}},
 }
 
 
@@ -66,6 +67,8 @@ def expected_refusal(marker, names):
     """The contract's verdict for one spelling, in rule order; None accepts."""
     if "source_disk" in names or marker == "SOURCE-DISK":
         return "SOURCE-DISK must stay alone"
+    if "horn_parts" in names or marker == "ATH-HORN-PARTS":
+        return "ATH-HORN-PARTS needs horn_parts and cannot compose"
     slots=[FEATURES[name].slot for name in names]
     if len(set(slots)) < len(slots):
         return "conflict"
@@ -106,7 +109,7 @@ def test_implemented_composites_are_exactly_this_release_line():
 
 @pytest.mark.parametrize("name",sorted(PAYLOADS))
 def test_single_feature_must_keep_its_legacy_marker(name):
-    with pytest.raises(ConfigError,match=f"write {FEATURES[name].legacy_marker}|SOURCE-DISK must stay alone"):
+    with pytest.raises(ConfigError,match=f"write {FEATURES[name].legacy_marker}|SOURCE-DISK must stay alone|ATH-HORN-PARTS needs horn_parts"):
         validate_native_boundary(spelled("OSSE-NATIVE",{name}))
 
 

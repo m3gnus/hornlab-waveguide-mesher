@@ -137,6 +137,11 @@ def _build_coupled_baffle_point_grid(
         closed=geometry.closed,
         symmetry_planes=geometry.symmetry_planes,
     )
+    if getattr(geometry, "horn_parts", None) is not None:
+        from .ath_horn_parts import build_surfaces
+
+        wall, throat, aperture = build_surfaces(inner_points, geometry.horn_parts, aperture=True)
+        return _coupled_baffle_result(geometry, inner_points, wall, throat, aperture)
 
     n_phi, n_len, _ = inner_points.shape
     builder = _SharedSurfaceBuilder()
@@ -242,6 +247,16 @@ def _build_coupled_baffle_point_grid(
     else:
         raise AssertionError(f"unhandled source shape {source_shape!r}")
 
+    return _coupled_baffle_result(geometry, inner_points, wall, throat, aperture)
+
+
+def _coupled_baffle_result(
+    geometry: PointGridHornGeometry,
+    inner_points: np.ndarray,
+    wall: list[tuple[int, int]],
+    throat: list[tuple[int, int]],
+    aperture: list[tuple[int, int]],
+) -> BuiltGeometry:
     require_gmsh().model.occ.synchronize()
     wall_tags = [tag for _, tag in wall]
     throat_tags = [tag for _, tag in throat]
@@ -311,6 +326,10 @@ def build_point_grid(geometry: PointGridHornGeometry) -> BuiltGeometry:
         from .throat_adapter import build_adapter_surfaces
 
         wall, throat = build_adapter_surfaces(geometry)
+    elif getattr(geometry, "horn_parts", None) is not None:
+        from .ath_horn_parts import build_surfaces
+
+        wall, throat, _aperture = build_surfaces(inner_points, geometry.horn_parts)
     elif build_mode is PointGridBuildMode.ENCLOSURE:
         inner_points = _snap_open_symmetry_grid(
             inner_points,
@@ -505,12 +524,17 @@ def build_point_grid(geometry: PointGridHornGeometry) -> BuiltGeometry:
         surface_groups[int(PhysicalGroup.INTERFACE)] = interface_tags
     open_shell_points: np.ndarray | None = None
     open_shell_normals: np.ndarray | None = None
+    bore_tags: tuple[int, ...] | None = None
     if build_mode is PointGridBuildMode.BARE:
         open_shell_points, open_shell_normals = (
             open_shell_wall_orientation_references(
                 inner_points, closed=geometry.closed
             )
         )
+        horn_parts = getattr(geometry, "horn_parts", None)
+        if horn_parts is not None and not horn_parts.adapter.length:
+            # The flat board around the throat faces forwards, not the axis.
+            bore_tags = tuple(wall_tags[8:])
     return BuiltGeometry(
         metadata=({"construction_fingerprint": geometry.adapter_meridian.fingerprint}
                   if getattr(geometry, "adapter_meridian", None) is not None else {}),
@@ -542,4 +566,5 @@ def build_point_grid(geometry: PointGridHornGeometry) -> BuiltGeometry:
         ),
         open_shell_wall_points_mm=open_shell_points,
         open_shell_wall_normals=open_shell_normals,
+        open_shell_bore_surface_tags=bore_tags,
     )

@@ -156,7 +156,9 @@ def test_noop_items_keep_the_older_text_refusal(header, extra):
 )
 def test_unknown_top_level_key_is_refused_by_name(config: str, named: str) -> None:
     # Controls now have a bounded importer; this terminated body is outside it.
-    reason = "Throat.Ext.Ctrl could not be imported" if named == "Throat.Ext.Ctrl" else "unsupported item"
+    # A horn of parts has its own reader, which names what it misses.
+    reason = {"Throat.Ext.Ctrl": "Throat.Ext.Ctrl could not be imported",
+              "HornGeometry": "needs a Horn.Adapter block"}.get(named, "unsupported item")
     with pytest.raises(ConfigError, match=reason) as excinfo:
         parse_text_config(config)
     assert named in str(excinfo.value)
@@ -182,7 +184,8 @@ def test_unknown_key_refusal_does_not_claim_ath_changes_the_model() -> None:
     ],
 )
 def test_unknown_block_is_refused_by_name(block: str, named: str) -> None:
-    with pytest.raises(ConfigError, match="unsupported item") as excinfo:
+    reason = "without HornGeometry = 2" if named.startswith("Horn.") else "unsupported item"
+    with pytest.raises(ConfigError, match=reason) as excinfo:
         parse_text_config(FLAT_OSSE + block)
     assert named in str(excinfo.value)
 
@@ -678,8 +681,7 @@ def test_geometry_relevant_abec_simtype_is_consumed(caplog: pytest.LogCaptureFix
     ("osse = {\nL = 60\n}\n", "osse", "did you mean OSSE?"),
     ("r-osse = {\nR = 150\n}\n", "r-osse", "did you mean R-OSSE?"),
     ("OS-SE = {\nL = 60\n}\n", "OS-SE", "did you mean OSSE?"),
-    ("Horn.Part:1 = {\nL = 60\n}\n", "Horn.Part:1", "two-profile (Horn.Part) geometry is not implemented"),
-    ("HornGeometry = 2\n", "HornGeometry", "two-profile (Horn.Part) geometry is not implemented"),
+    ("HornGeometry = 1\n", "HornGeometry", "only HornGeometry = 2"),
     ("Profile = points.txt\n", "Profile", "profile read from a point file is not implemented"),
     ("Lenght = 60\n", "Lenght", "did you mean Length?"),
     ("Coverage.Angel = 45\n", "Coverage.Angel", "did you mean Coverage.Angle?"),

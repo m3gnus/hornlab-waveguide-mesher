@@ -11,14 +11,22 @@ not shown is refused by name. See docs/ath-horn-parts.md.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import re
-from dataclasses import dataclass, field
-from typing import Mapping
+from dataclasses import asdict, dataclass, field
+from typing import Any, Mapping
 
 import numpy as np
 
 from .errors import ath_refusal
+from .geometry import PointGridHornGeometry
+
+FORMULA = "ATH-HORN-PARTS"
+KEY = "horn_parts"
+REVISION = 1
+MODES = ("infinite-baffle", "bare")
 
 _NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\Z")
 _BLOCK = re.compile(r"([^=\s]+)\s*=\s*\{\Z")
@@ -96,9 +104,50 @@ class HornParts:
     angular_segments: int
     ignored: tuple[tuple[str, str], ...] = field(default=(), compare=False)
 
+    def payload(self) -> dict[str, Any]:
+        """The horn as plain JSON values: what a design file keeps."""
+
+        values = asdict(self)
+        del values["ignored"]
+        return {"contract_revision": REVISION, **json.loads(json.dumps(values))}
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any]) -> "HornParts":
+        """Read :meth:`payload` back; anything it would not write is refused."""
+
+        try:
+            values = dict(payload)
+            if values.pop("contract_revision") != REVISION:
+                raise ValueError("unknown contract_revision")
+            adapter = {**values.pop("adapter")}
+            parts = tuple(HornPart(**{
+                **part, "horizontal": PartProfile(**part["horizontal"]), "vertical": PartProfile(**part["vertical"]),
+                "z_map": tuple(part["z_map"])}) for part in values.pop("parts"))
+            horn = cls(adapter=ThroatAdapterSpec(**{**adapter, "z_map": tuple(adapter["z_map"])}), parts=parts, **values)
+            _check_numbers(horn.payload())
+            same = horn.payload() == json.loads(json.dumps(payload))
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise ValueError(f"{KEY} is not a complete horn of parts: {exc}") from exc
+        if not same or not parts or horn.angular_segments < 8 or not 0 < horn.corner_index < horn.quarter_segments:
+            raise ValueError(f"{KEY} is not a complete horn of parts")
+        return horn
+
+    @property
+    def fingerprint(self) -> str:
+        def plain(value: Any) -> Any:  # an editor may write 100 for 100.0
+            if isinstance(value, dict):
+                return {key: plain(item) for key, item in value.items()}
+            if isinstance(value, list):
+                return [plain(item) for item in value]
+            return float(value) if type(value) is int else value
+
+        return hashlib.sha256(json.dumps(plain(self.payload()), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
     @property
     def quarter_segments(self) -> int:
-        return self.angular_segments // 4
+        """ATH gives every quarter an even number of segments, rounding up."""
+
+        return 2 * math.ceil(self.angular_segments / 8)
 
     @property
     def corner_index(self) -> int:
@@ -107,6 +156,21 @@ class HornParts:
         if self.adapter.corner is not None:
             return self.adapter.corner
         return int(self.quarter_segments * math.atan(self.adapter.height / self.adapter.width) / (math.pi / 2.0))
+
+
+def _check_numbers(value: Any, key: str = "") -> None:
+    if isinstance(value, dict):
+        for name, item in value.items():
+            _check_numbers(item, name)
+    elif isinstance(value, list):
+        for item in value:
+            _check_numbers(item, key)
+    elif key == "tag" and isinstance(value, str) or key == "match_slopes" and isinstance(value, bool) or key == "corner" and value is None:
+        return
+    elif type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError(f"{key} must be a finite number")
+    elif key in {"segments", "angular_segments", "corner"} and (type(value) is not int or not 0 < value <= 10000):
+        raise ValueError(f"{key} must be a whole number above 0")
 
 
 def _curve(t: float, first: float, second: float) -> float:
@@ -145,52 +209,65 @@ def _end_term(throat: float, slope: float, k: float, length: float, target: floa
     return ((target - throat + waist) ** 2 - waist * waist - 2.0 * waist * slope * length) / (length * length)
 
 
+def _term_angle(term: float, k: float) -> float:
+    """The angle a line tends to; a line that bends back has none."""
+
+    if not k:
+        return math.atan(term)
+    return math.atan(math.sqrt(term)) if term >= 0.0 else math.nan
+
+
 def _fit_end_angle(throat: float, slope: float, k: float, length: float, target: float,
-                   wanted: float, angle: float) -> tuple[float, float, float]:
+                   wanted: float, term: float, angle: float) -> tuple[float, float, float]:
     """``Horn.Adapter.MatchSlopes``: ATH's search for the ``k`` that ends a line at ``wanted``.
 
-    It stops within 0.001 rad. When no usable ``k`` exists the last one stays,
-    and only the end point is met.
+    It starts from the term of the line before and stops within 0.001 rad. When
+    no usable ``k`` exists the last one stays, and only the end point is met.
     """
 
-    term = 0.0
     for _ in range(49):
         if k:
             step = throat - target
             divisor = 2.0 * throat * (step + slope * length)
-            found = (step * step - (math.tan(angle) * length) ** 2) / divisor if divisor else math.nan
+            found = (step * step - term * length * length) / divisor if divisor else math.nan
             if not 0.0 <= found <= 100.0:
                 term = _end_term(throat, slope, k, length, target)
-                return k, math.atan(math.sqrt(term)) if term >= 0.0 else math.nan, term
+                return k, term, _term_angle(term, k)
             k = found
-            waist, term = k * throat, math.tan(angle) ** 2
-            end = (waist * slope + term * length) / math.sqrt(waist * waist + 2.0 * waist * slope * length + term * length * length)
+            waist = k * throat
+            under = waist * waist + 2.0 * waist * slope * length + term * length * length
+            end = (waist * slope + term * length) / math.sqrt(under) if under > 0.0 else math.nan
         else:
-            term = end = math.tan(angle)
+            end = term
         error = math.atan(end) - wanted
         angle -= error
+        term = math.tan(angle) ** 2 if k else math.tan(angle)
         if abs(error) < 0.001:
             break
-    return k, angle, math.tan(angle) ** 2 if k else math.tan(angle)
+    return k, term, angle
 
 
 def _adapter_rings(horn: HornParts) -> np.ndarray:
     adapter, quarter, corner = horn.adapter, horn.quarter_segments, horn.corner_index
     end = _rectangle(adapter.width / 2.0, adapter.height / 2.0, quarter, corner)
     around, target = np.arctan2(end[:, 1], end[:, 0]), np.hypot(end[:, 0], end[:, 1])
+    if not adapter.length:  # a flat board around the throat; read_horn_parts allows it one segment
+        angles = np.linspace(0.0, math.pi / 2.0, quarter + 1)
+        circle = horn.throat_radius * np.column_stack((np.cos(angles), np.sin(angles)))
+        return np.concatenate([np.stack([circle, end], axis=1), np.zeros((quarter + 1, 2, 1))], axis=2)
     z = _stations(adapter.length, adapter.segments, adapter.z_map)
     throat, slope, k = horn.throat_radius, math.tan(math.radians(horn.throat_angle)), adapter.k
     lines = [(k, _end_term(throat, slope, k, adapter.length, float(radius))) for radius in target]
     if adapter.match_slopes:
         first = horn.parts[0]
-        angle, lines = 0.0, []
+        term, angle, lines = 0.0, 0.0, []
         for column, (phi, radius) in enumerate(zip(around, target)):
             wanted = (math.atan(math.tan(first.horizontal.start_angle) / math.cos(phi)) if column <= corner
                       else math.atan(math.tan(first.vertical.start_angle) / math.sin(phi)))
             if column in (0, corner, quarter):
                 term = _end_term(throat, slope, k, adapter.length, float(radius))
-                angle = math.atan(term) if not k else math.atan(math.sqrt(term)) if term >= 0.0 else math.nan
-            k, angle, term = _fit_end_angle(throat, slope, k, adapter.length, float(radius), wanted, angle)
+                angle = _term_angle(term, k)
+            k, term, angle = _fit_end_angle(throat, slope, k, adapter.length, float(radius), wanted, term, angle)
             lines.append((k, term))
     rows = []
     for k, term in lines:
@@ -219,6 +296,8 @@ def quarter_grid(horn: HornParts) -> np.ndarray:
     grid = np.concatenate(rings, axis=1)
     if not np.isfinite(grid).all():
         raise ath_refusal("Horn.Adapter and the Horn.Part profiles give no finite wall. Check their angles and lengths")
+    if np.diff(grid[0, 0 if horn.adapter.length else 1:, 2]).min() <= 1.0e-6:
+        raise ath_refusal("ZMap in Horn.Adapter or a Horn.Part puts two rows of points at the same depth. Use a smoother ZMap or fewer Segments")
     if grid[:, :, :2].min() < -1.0e-9 or grid[0, :, 0].min() <= 0.0 or grid[-1, :, 1].min() <= 0.0:
         raise ath_refusal("A Horn.Part or the Horn.Adapter narrows to nothing. Check their angles and lengths")
     return grid
@@ -234,13 +313,104 @@ def full_grid(horn: HornParts) -> np.ndarray:
     return np.concatenate([upper, lower])
 
 
+def sector_columns(horn: HornParts) -> list[list[int]]:
+    """The columns of the eight sides of a ring: every axis and every corner starts a new one."""
+
+    quarter, corner = horn.quarter_segments, horn.corner_index
+    starts = [0, corner, quarter, 2 * quarter - corner, 2 * quarter, 2 * quarter + corner, 3 * quarter, 4 * quarter - corner,
+              4 * quarter]
+    return [[column % (4 * quarter) for column in range(first, last + 1)] for first, last in zip(starts, starts[1:])]
+
+
+def display_grid(horn: HornParts, between: int = 4) -> tuple[np.ndarray, float]:
+    """The wall with extra points on the curved sides of the adapter, and what still separates it from them in mm."""
+
+    from scipy.interpolate import CubicSpline
+
+    grid = full_grid(horn)
+    columns, deviation = [], 0.0
+    for side in sector_columns(horn):
+        steps = np.linspace(0.0, len(side) - 1.0, (len(side) - 1) * between + 1)
+        points = grid[side]
+        fine = np.stack([np.stack([np.interp(steps, range(len(side)), points[:, row, axis]) for axis in range(3)], axis=1)
+                         for row in range(points.shape[1])], axis=1)
+        if len(side) > 2:
+            for row in range(horn.adapter.segments):
+                along = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(points[:, row], axis=0), axis=1))])
+                curve = CubicSpline(along, points[:, row])
+                fine[:, row] = curve(np.interp(steps, range(len(side)), along))
+                bend = np.linalg.norm(curve(along, 2), axis=1).max()
+                deviation = max(deviation, float(bend * (np.diff(along).max() / between) ** 2 / 8.0))
+        columns.append(fine[:-1])
+    return np.concatenate(columns), deviation
+
+
+def dimensions(horn: HornParts) -> dict[str, list[float]]:
+    points = full_grid(horn)
+    size = np.ptp(points, axis=(0, 1))
+    return {"source_diameter": [2.0 * horn.throat_radius] * 2, "mouth_opening": np.ptp(points[:, -1, :2], axis=0).tolist(),
+            "horn_overall": size.tolist()}
+
+
+@dataclass(frozen=True)
+class HornPartsGeometry(PointGridHornGeometry):
+    """A two-profile horn: its rings, and the parts that own them."""
+
+    horn_parts: HornParts | None = None
+
+
+# --- the native construction ------------------------------------------------
+
+
+def configuration(config: Mapping[str, Any]) -> tuple[dict[str, Any], str, str] | None:
+    """Resolve a config that holds ``horn_parts``; ``None`` for every other config."""
+
+    from .config_parser import ConfigError
+    from .native_boundary import validate_native_boundary
+
+    if validate_native_boundary(config) != FORMULA:
+        return None
+    extra = set(config) - {"formula", "type", "mode", KEY, "mesh", "output", "path", "output_path"}
+    extra |= {f"mesh.{key}" for key in set(config.get("mesh", {})) - {
+        "quadrants", "vertical_offset_mm", "max_triangles", "allow_large_mesh", "scale_to_metres",
+        "throat_res_mm", "mouth_res_mm", "rear_res_mm", "surface_deviation_mm"}}
+    if extra:
+        raise ConfigError(f"{FORMULA} does not support: {', '.join(sorted(extra))}")
+    mode = config.get("mode")
+    if mode not in MODES:
+        raise ConfigError(f"{FORMULA} needs mode {' or '.join(MODES)}")
+    if not isinstance(config.get(KEY), Mapping):
+        raise ConfigError(f"{FORMULA} requires the root key {KEY}")
+    try:
+        horn = HornParts.from_payload(config[KEY])
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+    full_grid(horn)
+    return {"hornParts": horn.payload(), "hornPartsMode": mode, "type": FORMULA,
+            "verticalOffset": float(config.get("mesh", {}).get("vertical_offset_mm", 0.0))}, FORMULA, mode
+
+
+def resolve(config: Mapping[str, Any], params: Mapping[str, Any], allow_large_mesh: bool | None = None):
+    from .config_builder import ResolvedGeometry, _mesh_density_from_config
+
+    horn = HornParts.from_payload(params["hornParts"])
+    mode = params["hornPartsMode"]
+    # ATH drives a flat disc at the throat, whatever Throat.Angle says.
+    geometry = HornPartsGeometry(
+        inner_points=full_grid(horn), wall_thickness_mm=0.0, source_shape=0, infinite_baffle=mode == "infinite-baffle",
+        closed=True, symmetry_planes=(), vertical_offset_mm=params["verticalOffset"], horn_parts=horn)
+    return ResolvedGeometry(
+        geometry, _mesh_density_from_config(config, allow_large_mesh=allow_large_mesh), FORMULA, mode, "1234", None,
+        config.get("mesh", {}).get("scale_to_metres", True), {"construction_fingerprint": horn.fingerprint})
+
+
 # --- reading the text -------------------------------------------------------
 
 
 def uses_horn_parts(content: str) -> bool:
     """Whether ATH text describes a two-profile horn."""
 
-    return re.search(r"(?m)^[ \t]*(?:HornGeometry[ \t]*=[ \t]*2\b|Horn\.(?:Adapter|Part:[^\s=]*)[ \t]*=)", content) is not None
+    return re.search(r"(?m)^[ \t]*(?:HornGeometry[ \t]*=[ \t]*2(?:\.0*)?[ \t\r]*(?:;|$)|Horn\.(?:Adapter|Part:[^\s=]*)[ \t]*=)", content) is not None
 
 
 def split_horn_blocks(content: str) -> tuple[dict[str, dict], str]:
@@ -328,42 +498,44 @@ class _Items:
         for key in self.items:
             if key not in known:
                 raise ath_refusal(f"{self.name}.{key} is not supported for a horn of parts, because a match with ATH has not been "
-                                  "shown for it. Remove it")
+                                  "shown for it")
 
 
-def _profile(name: str, items: object) -> PartProfile:
+def _profile(name: str, items: object, ignored: list[tuple[str, str]]) -> PartProfile:
     if not isinstance(items, Mapping):
         raise ath_refusal(f"{name} is missing. A Horn.Part needs a block H and a block V")
     if "E" in items:
         raise ath_refusal(f"{name}.E (woofer entries in the horn wall) is not supported")
     read = _Items(name, items)
+    if read.items.pop("MatchSlopes", None) is not None:
+        ignored.append((f"{name}.MatchSlopes", "ATH reads this setting in Horn.Adapter only"))
     read.only(_PROFILE_KEYS)
     profile = PartProfile(
         r0=read.positive("r0", 12.7), a0=read.angle("a0", 0.0), a=read.angle("a", 45.0), k=read.number("k", 0.0),
         s=read.number("s", 0.0), n=read.positive("n", 4.0), q=read.positive("q", 0.996))
     if profile.k < 0.0 or profile.s < 0.0:
         raise ath_refusal(f"{name}: k and s must be 0 or more")
-    if profile.q > 1.0:
-        raise ath_refusal(f"{name}.q = {profile.q:g} must be 1 or less")
+    if profile.s and profile.q >= 1.0:
+        raise ath_refusal(f"{name}.q = {profile.q:g} must be below 1: from 1 on, the rounding inside ATH decides where the mouth ends")
     return profile
 
 
 def _part(tag: str, name: str, items: Mapping[str, object], total: float, ignored: list[tuple[str, str]]) -> HornPart:
     if "D" in items:
-        raise ath_refusal(f"{name}.D (a rolled-back mouth) is not supported: ATH does not place it the same way every time, "
-                          "so the intended wall is not known. Remove D and give the part H and V blocks")
+        raise ath_refusal(f"{name}.D (a rolled-back mouth) is not supported: ATH moves it sideways by an amount that is not in the file, "
+                          "which breaks the wall where it starts. Remove D and give the part H and V blocks")
     read = _Items(name, {key: value for key, value in items.items() if key not in {"H", "V"}})
     for key in ("MatchSlopes", "Inclination"):
         if read.items.pop(key, None) is not None:
-            ignored.append((f"{name}.{key}", "ATH reads this setting in Horn.Adapter, not in a part." if key == "MatchSlopes"
-                            else "ATH does not use this setting in a part with H and V."))
+            ignored.append((f"{name}.{key}", "ATH reads this setting in Horn.Adapter only" if key == "MatchSlopes"
+                            else "ATH does not use this setting in a part with H and V"))
     read.only(_PART_KEYS)
     length = read.positive("L")
     if length <= 1.0:  # a share of the horn; exactly 1 is all of it
         length *= total
     if length <= 0.0:
         raise ath_refusal(f"{name}.L is a share of Length, and Length is 0 or missing")
-    return HornPart(tag, length, _profile(f"{name}.H", items.get("H")), _profile(f"{name}.V", items.get("V")),
+    return HornPart(tag, length, _profile(f"{name}.H", items.get("H"), ignored), _profile(f"{name}.V", items.get("V"), ignored),
                     read.count("Segments", 1), read.z_map(_PART_MAP))
 
 
@@ -383,29 +555,35 @@ def read_horn_parts(flat: Mapping[str, str], horn_blocks: Mapping[str, Mapping[s
         return default if value is None else float(value)
 
     if plain("HornGeometry", 0.0) != 2.0:
-        raise ath_refusal("Horn.Adapter and Horn.Part are given without HornGeometry = 2. Add that line")
+        names = [*horn_blocks, *(key for key in flat if key.startswith("Horn."))]
+        raise ath_refusal(f"{', '.join(names)} given without HornGeometry = 2. Add that line")
     if "Horn.Adapter" not in horn_blocks:
-        raise ath_refusal("Horn.Adapter is missing, and ATH builds no horn of parts without it")
+        raise ath_refusal("HornGeometry = 2 needs a Horn.Adapter block, and the file has none")
     ignored: list[tuple[str, str]] = []
     total = plain("Length", 0.0)
     throat_radius, throat_angle = plain("Throat.Diameter", 25.4) / 2.0, plain("Throat.Angle", 0.0)
     around = plain("Mesh.AngularSegments", 64.0)
     if total < 0.0 or throat_radius <= 0.0 or not -90.0 < throat_angle < 90.0:
         raise ath_refusal("Length must be 0 or more, Throat.Diameter above 0, and Throat.Angle between -90 and 90 degrees")
-    if around != int(around) or around < 8 or around % 4:
-        raise ath_refusal(f"Mesh.AngularSegments = {around:g} must be a multiple of 4, and 8 or more, for a horn of parts")
+    if around != int(around) or around < 8:
+        raise ath_refusal(f"Mesh.AngularSegments = {around:g} must be a whole number, and 8 or more, for a horn of parts")
 
     read = _Items("Horn.Adapter", horn_blocks["Horn.Adapter"])
     read.only(_ADAPTER_KEYS)
-    length = read.positive("L", 0.25)
+    board = read.number("L", 0.25) == 0.0
+    length = 0.0 if board else read.positive("L", 0.25)
     if length < 1.0:  # a share of the horn; unlike in a part, exactly 1 is 1 mm
         length *= total
-    if length <= 0.0:
+    if length <= 0.0 and not board:
         raise ath_refusal("Horn.Adapter.L is a share of Length, and Length is 0 or missing")
     adapter = ThroatAdapterSpec(
         length, read.positive("Width"), read.positive("Height"), read.count("Segments", 10),
         read.count("NC", 1) if "NC" in read.items else None, read.number("k", 1.0),
         read.number("MatchSlopes", 0.0) != 0.0, read.z_map(_ADAPTER_MAP))
+    if board and adapter.segments != 1:
+        raise ath_refusal("Horn.Adapter.L = 0 needs Horn.Adapter.Segments = 1: with more, ATH writes empty rows into its mesh")
+    if board and throat_radius >= min(adapter.width, adapter.height) / 2.0:
+        raise ath_refusal("Horn.Adapter.L = 0 needs a Width and a Height larger than Throat.Diameter")
     if adapter.k < 0.0:
         raise ath_refusal("Horn.Adapter.k must be 0 or more")
 
@@ -417,10 +595,90 @@ def read_horn_parts(flat: Mapping[str, str], horn_blocks: Mapping[str, Mapping[s
             raise ath_refusal(f"{name} is not supported. A horn of parts has a Horn.Adapter and Horn.Part:<number> blocks")
         parts.append(_part(name.split(":", 1)[1], name, horn_blocks[name], total, ignored))
     if not parts:
-        raise ath_refusal("Horn.Part is missing. A horn of parts needs at least one, with blocks H and V")
+        raise ath_refusal("HornGeometry = 2 needs at least one Horn.Part block, with blocks H and V")
     horn = HornParts(throat_radius, throat_angle, adapter, tuple(parts), int(around), tuple(ignored))
     if not 0 < horn.corner_index < horn.quarter_segments:
         if adapter.corner is not None:
             raise ath_refusal(f"Horn.Adapter.NC = {adapter.corner} must be from 1 to {horn.quarter_segments - 1}")
         raise ath_refusal("Mesh.AngularSegments leaves no point for one side of this mouth. Use more, or set Horn.Adapter.NC")
     return horn
+
+
+# Read by ATH V2026-09a for a horn of parts without any effect on the wall or on
+# the mesh file it writes.
+_UNUSED_KEYS = frozenset("""
+    Scale Scale.Z Rot Slot.Length Throat.Profile Coverage.Angle Coverage.AngleV CircArc.Radius CircArc.TermAngle
+    Term.s Term.n Term.q OS.k OS.h GCurve.Type GCurve.Width GCurve.AspectRatio GCurve.Dist
+    Morph.TargetShape Morph.TargetWidth Morph.TargetHeight Morph.CornerRadius Morph.FixedPart Morph.Rate
+    Morph.AllowShrinkage Mesh.LengthSegments Mesh.CornerSegments Mesh.ZMapPoints Mesh.ThroatSegments
+    Mesh.VerticalOffset Mesh.RearResolution Mesh.Roundover Mesh.RearShape MatchSlopes MEH NAC Conical
+    Source.Shape Source.Radius Source.Velocity Mesh.Enclosure.Depth Mesh.Enclosure.Spacing
+    Mesh.Enclosure.FrontResolution Mesh.Enclosure.BackResolution
+""".split())
+_UNUSED_BLOCKS = frozenset({"OSSE", "R-OSSE"})
+_UNUSED = "ATH does not use this setting for a horn of parts"
+_USED_KEYS = frozenset({"HornGeometry", "Length", "Throat.Diameter", "Throat.Angle", "Mesh.AngularSegments"})
+_MESH_KEYS = {"Mesh.ThroatResolution": "throat_res_mm", "Mesh.MouthResolution": "mouth_res_mm"}
+
+
+def _member(horn_blocks: Mapping[str, Mapping[str, object]], name: str) -> str:
+    block, _, key = name.rpartition(".")
+    if block in horn_blocks:
+        return str(horn_blocks[block][key])
+    part, _, plane = block.rpartition(".")
+    return str(horn_blocks[part][plane][key])  # type: ignore[index]
+
+
+def import_text(content: str) -> tuple[dict[str, Any], list[tuple[str, str, str]]]:
+    """The config of a two-profile ATH file, and the settings that have no effect (name, value, reason)."""
+
+    from .config_parser import _ath_ignore_reason, _parse_ath_blocks
+
+    horn_blocks, rest = split_horn_blocks(content)
+    blocks, flat, _nested = _parse_ath_blocks(rest, merge_profiles=True)
+    for key in _USED_KEYS:
+        if len(re.findall(rf"(?m)^[ \t]*{re.escape(key)}[ \t]*=", rest)) > 1:
+            raise ath_refusal(f"{key} is given twice. Keep one of them")
+    horn = read_horn_parts(flat, horn_blocks)
+    full_grid(horn)
+    notes, mesh = [(name, _member(horn_blocks, name), reason) for name, reason in horn.ignored], {}
+
+    simulation = flat.get("ABEC.SimType", "1").strip()
+    if simulation not in ("1", "2"):
+        raise ath_refusal(f"ABEC.SimType = {simulation} is not supported for a horn of parts. Use 1 (infinite baffle) or 2 (free standing)")
+    free = simulation == "2"
+    wall = flat.get("Mesh.WallThickness", "").strip()
+    if free and "Mesh.Enclosure" in blocks:
+        raise ath_refusal("Mesh.Enclosure is not supported for a horn of parts yet")
+    if free and not (_NUMBER.match(wall) and float(wall) == 0.0):
+        raise ath_refusal("Mesh.WallThickness must be given as 0 for a free-standing horn of parts: its outer wall has not been matched "
+                          "to ATH. Set it to 0 for a horn without an outer wall, or remove ABEC.SimType for an infinite baffle")
+    for key, value in flat.items():
+        if key in _USED_KEYS or key == "ABEC.SimType":
+            continue
+        if key in _MESH_KEYS:
+            if _NUMBER.match(value) is None or not 0.01 <= float(value) <= 10000.0:
+                raise ath_refusal(f"{key} = {value} must be a number from 0.01 to 10000")
+            mesh[_MESH_KEYS[key]] = float(value)
+        elif key == "Mesh.WallThickness":
+            notes.append((key, value, "ATH still adds an outer wall of 0.1 mm here. This horn is built without one"
+                          if free else "a horn in an infinite baffle has no outer wall"))
+        elif key == "Mesh.Quadrants":
+            if value.strip() != "1234":
+                notes.append((key, value, "the whole horn is built; the wall is the same"))
+        elif key in _UNUSED_KEYS:
+            notes.append((key, value, _UNUSED))
+        elif (reason := _ath_ignore_reason(key, block=False)) is not None:
+            notes.append((key, value, reason))
+        else:
+            raise ath_refusal(f"{key} is not supported for a horn of parts, because a match with ATH has not been shown for it")
+    for name in blocks:
+        if name in _UNUSED_BLOCKS:
+            notes.append((name, "", _UNUSED))
+        elif name == "Mesh.Enclosure":
+            notes.append((name, "", "ATH builds a box only with ABEC.SimType = 2"))
+        elif (reason := _ath_ignore_reason(name, block=True)) is not None:
+            notes.append((name, "", reason))
+        else:
+            raise ath_refusal(f"{name} is not supported for a horn of parts, because a match with ATH has not been shown for it")
+    return {"formula": FORMULA, "mode": "bare" if free else "infinite-baffle", KEY: horn.payload(), "mesh": mesh}, notes
