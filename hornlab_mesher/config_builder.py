@@ -739,6 +739,7 @@ def _enclosure_from_config(
         depth_mm=depth,
         dim_mm=enclosure.get("dim_mm"),
         ath_lf_envelope=_bool(enclosure, names=("ath_lf_envelope",), default=False),
+        front_at_first_profile=_bool(enclosure, names=("front_at_first_profile",), default=False),
         woofers=tuple(woofer_from_config(row) for row in enclosure.get("woofers", [])),
         space_l_mm=_float(
             enclosure, names=("space_l_mm", "space_l", "left_margin_mm"), default=25.0

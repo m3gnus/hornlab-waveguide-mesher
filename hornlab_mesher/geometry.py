@@ -155,6 +155,10 @@ class HornEnclosure:
     # Axis-to-side distances in ATH order: +X, +Y, -X, -Y; overrides margins.
     dim_mm: tuple[float, float, float, float] | None = None
     ath_lf_envelope: bool = False
+    # Where the flat front stands on a horn whose mouth edge is uneven. False:
+    # at its most forward point. True: at the end of the first profile (p = 0),
+    # where ATH puts it; the mouth may then reach past the front.
+    front_at_first_profile: bool = False
     # Resolved geometry only; placement relations belong to the caller.
     woofers: tuple[EnclosureWoofer, ...] = ()
     # Set by the mesher when the usual division of a half box fails: divide

@@ -123,6 +123,15 @@ def _front_baffle_rings(
     return rings
 
 
+def first_profile_end_z(
+    inner_points: NDArray[np.float64], y_origin_offset_mm: float = 0.0,
+) -> float:
+    """Axial position of the mouth edge at p = 0, straight to the right."""
+    mouth = np.asarray(inner_points, dtype=np.float64)[:, -1, :]
+    angle = np.arctan2(mouth[:, 1] - float(y_origin_offset_mm), mouth[:, 0])
+    return float(mouth[int(np.argmin(np.abs(angle))), 2])
+
+
 def enclosure_box_bounds(
     inner_points: NDArray[np.float64],
     enclosure: HornEnclosure,
@@ -348,6 +357,8 @@ def measure_enclosure_box_bounds(
     y_min = float(mouth_pts[:, 1].min())
     y_max = float(mouth_pts[:, 1].max())
     z_front = float(mouth_pts[:, 2].max())
+    if enclosure.front_at_first_profile:
+        z_front = first_profile_end_z(inner_points, off)
 
     z_throat = float(np.min(inner_points[:, 0, 2]))
     horn_length = z_front - z_throat
@@ -561,6 +572,7 @@ def _reject_front_baffle_wall_intersections(
     *,
     closed: bool,
     tolerance: float = 1.0e-6,
+    z_front: float | None = None,
 ) -> None:
     points = np.asarray(inner_points, dtype=np.float64)
     if points.ndim != 3 or points.shape[2] != 3 or points.shape[1] < 3:
@@ -568,7 +580,8 @@ def _reject_front_baffle_wall_intersections(
 
     mouth_pts = points[:, -1, :]
     mouth_xy = np.asarray(mouth_pts[:, :2], dtype=np.float64)
-    z_front = float(mouth_pts[:, 2].max())
+    if z_front is None:
+        z_front = float(mouth_pts[:, 2].max())
     for meridian_idx in range(points.shape[0]):
         # Exclude the terminal segment to the mouth ring itself; that segment is
         # meant to attach to the annular baffle opening.
@@ -1567,7 +1580,10 @@ def _build_enclosure_box(
         raise RuntimeError("could not resolve inner-wall mouth boundary curves")
     if bounds.get("flush_mount"):
         return _build_flush_enclosure(mouth_curves, bounds)
-    _reject_front_baffle_wall_intersections(inner_points, closed=closed)
+    _reject_front_baffle_wall_intersections(
+        inner_points, closed=closed,
+        z_front=z_front if enclosure.front_at_first_profile else None,
+    )
     # The wall authored these, so record them here -- the model is synchronized
     # (``_terminal_mouth_curves`` requires it) and this is the last point
     # at which that is true for free.
