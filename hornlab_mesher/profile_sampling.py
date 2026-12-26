@@ -5,6 +5,7 @@ import functools
 import logging
 import math
 import re
+import unicodedata
 from typing import Any, Callable, Mapping, NamedTuple, Sequence
 
 import numpy as np
@@ -1548,15 +1549,14 @@ def _with_whole_mouth(params: Mapping[str, Any], formula: str, quadrants: str) -
 _GUIDED_MOUTH_MM = 5.0e-5
 #: The same for an OSSE mouth without a guiding curve, which is exact but for its last digits.
 _FREE_MOUTH_MM = 1.0e-10
-#: Two half sizes nearer than this are the same size.
-_SAME_HALF_MM = 1.0e-9
-#: Two half sizes nearer than this are taken for equal where ATH's wall for unequal ones has not been shown.
-_NEARLY_SAME_HALF_MM = 2.0 * _GUIDED_MOUTH_MM
+#: Half sizes nearer than this count as equal: ATH's wall for a smaller difference has not been met every time.
+_SAME_HALF_MM = 1.0e-5
 
 
 def _varies_around_the_axis(params: Mapping[str, Any]) -> bool:
+    # The formula reader takes a wide or a slanted p for a p too.
     return _guiding_curve_active(params, 0.0) or any(
-        isinstance(value, str) and re.search(r"\bp\b", value) for value in params.values())
+        isinstance(value, str) and re.search(r"\bp\b", unicodedata.normalize("NFKC", value)) for value in params.values())
 
 
 def _any_of(values: Any) -> str:
@@ -1593,12 +1593,12 @@ def _why_ath_mouth_is_uncertain(params: Mapping[str, Any], raw: tuple[float, flo
                     f"whether ATH takes {_any_of(f'{size} or {size + 2}' for _name, _key, size in missing)} mm. "
                     f"Give {_any_of(f'{name} a value, for example {size}' for (name, _key, _size), size in zip(missing, advice))}",
                     {key: size for (_name, key, _size), size in zip(missing, advice)})
-    if corner > min(asked) + _SAME_HALF_MM:
+    if corner > min(asked):
         from .ath_text_values import largest_corner, oversized_corner
 
         return (oversized_corner(corner, f"the {2.0 * min(asked):.4g} mm mouth", 2.0 * min(asked)),
                 {"morphCorner": largest_corner(2.0 * min(asked))})
-    if corner >= max(asked) - _NEARLY_SAME_HALF_MM:
+    if corner >= max(asked) - _SAME_HALF_MM:
         smaller = f"{corner - 0.01:.10g}"
         return (f"Morph.CornerRadius = {corner:.10g} is half of both sides of the mouth, and ATH builds no wall then. "
                 f"Use {smaller} or less", {"morphCorner": float(smaller)})
@@ -1619,7 +1619,11 @@ def _why_ath_mouth_is_uncertain(params: Mapping[str, Any], raw: tuple[float, flo
     enlarged = (margin is not None and max(built[0] - asked[0], built[1] - asked[1]) > 0.0
                 and (_varies_around_the_axis(params)
                      or unequal and _normalise_formula(params.get("type")) == "OSSE"))
-    if not (nearly > _SAME_HALF_MM or touches or enlarged) or nearly > _NEARLY_SAME_HALF_MM:
+    # What an enlarged mouth takes from a guiding curve is only as exact as the curve.
+    same = 2.0 * _GUIDED_MOUTH_MM if guided and (touches or enlarged) else _SAME_HALF_MM
+    # An enlarged mouth keeps the walls that its target chose.
+    nearly_asked = 0.0 < abs(asked[0] - asked[1]) <= _SAME_HALF_MM
+    if not nearly_asked and (not (nearly > 0.0 or touches or enlarged) or nearly > same):
         return None
     corner_intervals, side_intervals = _ath_quarter_intervals(params)
     if side_intervals & 1:

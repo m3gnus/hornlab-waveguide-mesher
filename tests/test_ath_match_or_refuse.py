@@ -176,7 +176,7 @@ TIE = r"The corners of the mouth \(Mesh\.CornerSegments\) leave an odd number of
      r"Each corner of the mouth takes 7 intervals .* Set Mesh\.AngularSegments to 32 or more"),
     (OSSE % "" + GUIDE + "Morph.TargetHeight = 260\n", r"Morph\.TargetWidth is not given, .* whether ATH takes 300 or 302 mm"),
     (OSSE % "" + GUIDE + "Morph.TargetWidth = 310\n", r"Morph\.TargetHeight is not given, .* whether ATH takes 240 or 242 mm"),
-    ((OSSE % "").replace("a = 45", "a = 45 + 0.000001*cos(2*p)") + SQUARE + "Mesh.AngularSegments = 32\n", TIE),
+    ((OSSE % "").replace("a = 45", "a = 45 + 0.0000001*cos(2*p)") + SQUARE + "Mesh.AngularSegments = 32\n", TIE),
     # The bulge on the diagonal enlarges both sides alike, but for a rounding error.
     ((OSSE % "").replace("a = 45", "a = 45 - 30*cos(4*p)") + SQUARE + "Mesh.AngularSegments = 32\n", TIE),
     # The 270 mm mouth enlarges both to 280 x 280. ATH changed sides between r0 = 34.9999999, 35 and 35.0000001.
@@ -213,7 +213,7 @@ def test_corners_with_too_few_points_come_before_a_varying_depth() -> None:
 @pytest.mark.parametrize("text", [
     OSSE % "" + RECTANGLE + "Mesh.AngularSegments = 32\nMesh.CornerSegments = 8\n",
     OSSE % "" + GUIDE + "Morph.TargetWidth = 310\nMorph.TargetHeight = 260\n",
-    (OSSE % "").replace("a = 45", "a = 45 + 0.000001*cos(2*p)") + SQUARE.replace("= 6", "= 7") + "Mesh.AngularSegments = 32\n",
+    (OSSE % "").replace("a = 45", "a = 45 + 0.0000001*cos(2*p)") + SQUARE.replace("= 6", "= 7") + "Mesh.AngularSegments = 32\n",
     OSSE % "" + SQUARE + "Mesh.AngularSegments = 32\n",
     WHOLE + SQUARE.replace("300", "260") + "Morph.CornerRadius = 20\nMesh.AngularSegments = 32\n",
     WHOLE + SQUARE.replace("Width = 300", "Width = 280").replace("Height = 300", "Height = 260").replace("= 6", "= 7")
@@ -386,7 +386,7 @@ def _with_named_values(text: str, refusal: Exception) -> str:
 
 
 GUIDE_300 = "GCurve.Type = 1\nGCurve.Width = {}\nMorph.TargetShape = 1\n"
-ALMOST_SQUARE = "Morph.TargetShape = 1\nMorph.TargetWidth = 400\nMorph.TargetHeight = 400.0001\nMorph.CornerRadius = 200\n"
+ALMOST_SQUARE = "Morph.TargetShape = 1\nMorph.TargetWidth = 400\nMorph.TargetHeight = 400.00001\nMorph.CornerRadius = 200\n"
 LIFTED = (ROSSE % "").replace("R = 180", "R = 180 + 0.1*cos(2*p)")
 
 
@@ -432,11 +432,16 @@ def test_every_fault_of_the_text_is_named_at_once() -> None:
     assert "Make all 6 changes" in refused.value.next_step
 
 
-def test_a_corner_of_half_a_nearly_square_mouth_is_judged_as_in_a_square() -> None:
+def test_sides_count_as_equal_by_one_measure() -> None:
+    # ATH's wall is met from 0.0001 mm on; its answer for a much smaller difference hangs on a rounding error.
     for corner_segments in (6, 7):
         with pytest.raises(ConfigError, match=r"is half of both sides of the mouth.* Use 199\.99 or less"):
             parse_text_config(OSSE % "" + ALMOST_SQUARE + f"Mesh.CornerSegments = {corner_segments}\n")
-    parse_text_config(OSSE % "" + ALMOST_SQUARE.replace("400.0001", "400.01"))
+        parse_text_config(OSSE % "" + ALMOST_SQUARE.replace("400.00001", "400.0001") + f"Mesh.CornerSegments = {corner_segments}\n")
+    odd = ALMOST_SQUARE.replace("= 200", "= 30")
+    with pytest.raises(ConfigError, match="leave an odd number of points for two equal sides"):
+        parse_text_config(OSSE % "" + odd)
+    parse_text_config(OSSE % "" + odd.replace("400.00001", "400.0001"))
 
 
 @pytest.mark.parametrize("morph", ["", "Morph.TargetShape = 0\n", "Morph.TargetShape = 2\n"], ids=["none", "off", "circle"])
