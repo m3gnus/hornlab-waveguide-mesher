@@ -816,7 +816,7 @@ def test_ath_text_import_translates_source_shape_enum(tmp_path):
 
 def test_ath_text_import_rejects_unsupported_geometry_keys(tmp_path):
     for extra, match in (
-        ("Throat.Profile = 3\n", "Throat.Profile"),
+        ("Throat.Profile = 2\n", "Throat.Profile"),
         ("Rollback = 1\n", "Rollback"),
         ("Rollback.StartAt = 0.5\n", "Rollback"),
         ("Rollback = {\nStartAt = 0.5\n}\n", "Rollback"),
