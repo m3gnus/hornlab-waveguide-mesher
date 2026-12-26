@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import os
 import subprocess
@@ -129,7 +130,9 @@ def test_disabled_morph_and_round_mouth_preserve_main_output_bytes(
     assert len(matrix) == 32
     case = next(c for c in matrix if c['id'] == f'{formula}-{quadrants}-{mouth}')
     configs = [case['config']]
-    if mouth == 'unmorphed':
+    # FREEFORM keeps its wall recipe outside the resolved values, so its disabled
+    # morph is built. The other families compare those values in the next test.
+    if mouth == 'unmorphed' and formula == 'FREEFORM':
         disabled = copy.deepcopy(case['config'])
         disabled['morph'] = {'morphTarget': 0}
         configs.append(disabled)
@@ -166,6 +169,29 @@ def test_disabled_morph_and_round_mouth_preserve_main_output_bytes(
         assert actual['mesh_sha256'] == expected['mesh_sha256'], f'{label}: solve bytes changed from main {BASE}'
         assert actual['step_sha256'] == expected['step_sha256'], f'{label}: STEP bytes changed from main {BASE}'
         assert actual['sector_step_refusal'] == expected['sector_step_refusal']
+
+
+def _differences(first, second, where='resolved'):
+    if dataclasses.is_dataclass(first) and type(first) is type(second):
+        return [found for field in dataclasses.fields(first) for found in _differences(
+            getattr(first, field.name), getattr(second, field.name), f'{where}.{field.name}')]
+    if isinstance(first, np.ndarray) and isinstance(second, np.ndarray):
+        same = (first.dtype, first.shape, first.tobytes()) == (second.dtype, second.shape, second.tobytes())
+    else:
+        same = first == second
+    return [] if same else [where]
+
+
+@pytest.mark.parametrize('case', [
+    c for c in cases() if c['id'].endswith('-unmorphed') and c['config']['formula'] != 'FREEFORM'
+], ids=lambda c: c['id'])
+def test_an_explicitly_disabled_morph_resolves_like_no_morph(case):
+    """Mesh and STEP are built from these values alone, so equal values need no second build.
+
+    The byte comparison above covers the build itself.
+    """
+    disabled = {**copy.deepcopy(case['config']), 'morph': {'morphTarget': 0}}
+    assert not _differences(resolve_geometry(case['config']), resolve_geometry(disabled))
 
 
 @pytest.mark.parametrize('unavailable', ['git', 'commit'])
