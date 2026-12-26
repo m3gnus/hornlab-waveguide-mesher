@@ -66,30 +66,61 @@ _CAP_CONSTRAINT_RING_FRACTIONS = (1.0 / 3.0, 2.0 / 3.0)
 _CAP_CONSTRAINT_AZIMUTHS = 12
 
 
-def _rounded_cap_radial_control_points(
-    ring_point: np.ndarray,
-    center: np.ndarray,
+def _cap_constraint_points(
+    sphere_center: np.ndarray,
     *,
-    throat_radius: float,
     radius: float,
+    throat_radius: float,
     sign: float,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Return the two interior B-spline controls for a rounded cap radial."""
+    azimuths: list[float],
+) -> list[tuple[float, float, float]]:
+    """Points on the source sphere, on rings between the pole and the rim."""
 
-    radial = ring_point - center
-    radial[2] = 0.0
-    radial_len = float(np.linalg.norm(radial[:2]))
-    unit = radial / max(radial_len, 1.0e-12)
-    sqrt_base = math.sqrt(max(0.0, radius * radius - throat_radius * throat_radius))
-    controls: list[np.ndarray] = []
-    for frac in (2.0 / 3.0, 1.0 / 3.0):
-        rj = throat_radius * frac
-        hj = math.sqrt(max(0.0, radius * radius - rj * rj)) - sqrt_base
-        point = np.array(center, dtype=np.float64)
-        point[:2] += unit[:2] * rj
-        point[2] += sign * hj
-        controls.append(point)
-    return controls[0], controls[1]
+    rim_angle = math.asin(max(-1.0, min(1.0, throat_radius / radius)))
+    points = []
+    for fraction in _CAP_CONSTRAINT_RING_FRACTIONS:
+        polar = rim_angle * fraction
+        ring_radius = radius * math.sin(polar)
+        ring_z = float(sphere_center[2]) + sign * radius * math.cos(polar)
+        points.extend(
+            (
+                float(sphere_center[0] + ring_radius * math.cos(azimuth)),
+                float(sphere_center[1] + ring_radius * math.sin(azimuth)),
+                ring_z,
+            )
+            for azimuth in azimuths
+        )
+    return points
+
+
+def _open_cap_constraint_tags(
+    rim_start: np.ndarray,
+    rim_end: np.ndarray,
+    sphere_center: np.ndarray,
+    *,
+    radius: float,
+    throat_radius: float,
+    sign: float,
+) -> list[int]:
+    """Sphere points inside an open sector cap, spaced as on the closed cap.
+
+    A filling through its border alone sags below the sphere.
+    """
+
+    first, last = (
+        math.atan2(end[1] - sphere_center[1], end[0] - sphere_center[0])
+        for end in (rim_start, rim_end)
+    )
+    sweep = (last - first) % math.tau
+    steps = max(2, round(_CAP_CONSTRAINT_AZIMUTHS * sweep / math.tau))
+    occ = require_gmsh().model.occ
+    return [
+        int(occ.addPoint(*point))
+        for point in _cap_constraint_points(
+            sphere_center, radius=radius, throat_radius=throat_radius, sign=sign,
+            azimuths=[first + sweep * step / steps for step in range(1, steps)],
+        )
+    ]
 
 
 def _occ_rounded_cap_on_wall_rim(
@@ -134,22 +165,16 @@ def _occ_rounded_cap_on_wall_rim(
     constraint_tags = [
         int(gmsh.model.occ.addPoint(float(pole[0]), float(pole[1]), float(pole[2])))
     ]
-    rim_angle = math.asin(max(-1.0, min(1.0, throat_radius / radius)))
-    for fraction in _CAP_CONSTRAINT_RING_FRACTIONS:
-        polar = rim_angle * fraction
-        ring_radius = radius * math.sin(polar)
-        ring_z = float(sphere_center[2]) + sign * radius * math.cos(polar)
-        for step in range(_CAP_CONSTRAINT_AZIMUTHS):
-            azimuth = math.tau * step / _CAP_CONSTRAINT_AZIMUTHS
-            constraint_tags.append(
-                int(
-                    gmsh.model.occ.addPoint(
-                        float(center[0] + ring_radius * math.cos(azimuth)),
-                        float(center[1] + ring_radius * math.sin(azimuth)),
-                        ring_z,
-                    )
-                )
-            )
+    constraint_tags.extend(
+        int(gmsh.model.occ.addPoint(*point))
+        for point in _cap_constraint_points(
+            sphere_center, radius=radius, throat_radius=throat_radius, sign=sign,
+            azimuths=[
+                math.tau * step / _CAP_CONSTRAINT_AZIMUTHS
+                for step in range(_CAP_CONSTRAINT_AZIMUTHS)
+            ],
+        )
+    )
 
     loop = int(gmsh.model.occ.addCurveLoop([int(tag) for tag in curves]))
     surf = int(gmsh.model.occ.addSurfaceFilling(loop, pointTags=constraint_tags))
@@ -335,6 +360,10 @@ def _add_occ_source_cap_surfaces(
     pole = np.array(center, dtype=np.float64)
     pole[2] += sign * cap_height
     pole_tag = builder.add_point(pole)
+    if cap_height > 1.0e-12:
+        radius = max(_source_cap_radius(throat_radius, geometry), throat_radius * 1.001)
+        sphere_center = np.array(center, dtype=np.float64)
+        sphere_center[2] += sign * (cap_height - radius)
 
     radial_lines: dict[int, int] = {}
     radial_indices = range(n_phi) if geometry.closed else (0, n_phi - 1)
@@ -342,20 +371,16 @@ def _add_occ_source_cap_surfaces(
         if cap_height <= 1.0e-12:
             radial_lines[i] = builder.line_tags(builder.point("inner", i, 0), pole_tag)
             continue
-        control_tags = [builder.point("inner", i, 0)]
-        radius = max(_source_cap_radius(throat_radius, geometry), throat_radius * 1.001)
-        control_tags.extend(
-            builder.add_point(point)
-            for point in _rounded_cap_radial_control_points(
-                ring[i],
-                center,
-                throat_radius=throat_radius,
-                radius=radius,
-                sign=sign,
-            )
+        azimuth = math.atan2(ring[i][1] - center[1], ring[i][0] - center[0])
+        on_sphere = _cap_constraint_points(
+            sphere_center, radius=radius, throat_radius=throat_radius, sign=sign,
+            azimuths=[azimuth],
         )
-        control_tags.append(pole_tag)
-        radial_lines[i] = builder.bspline_tags(control_tags)
+        radial_lines[i] = builder.interpolating_spline_tags([
+            builder.point("inner", i, 0),
+            *(builder.add_point(point) for point in reversed(on_sphere)),
+            pole_tag,
+        ])
 
     cap: list[tuple[int, int]] = []
     if geometry.closed:
@@ -403,7 +428,11 @@ def _add_occ_source_cap_surfaces(
             )
         )
     if boundary:
-        cap.append(builder.surface([*boundary, radial_lines[n_phi - 1], -radial_lines[0]]))
+        through = [] if cap_height <= 1.0e-12 else _open_cap_constraint_tags(
+            ring[0], ring[n_phi - 1], sphere_center,
+            radius=radius, throat_radius=throat_radius, sign=sign,
+        )
+        cap.append(builder.surface([*boundary, radial_lines[n_phi - 1], -radial_lines[0]], through=through))
     return cap
 
 
@@ -546,6 +575,10 @@ def _add_source_surfaces(
     pole = np.array(center, dtype=np.float64)
     pole[2] += sign * cap_height
     pole_tag = builder.add_point(pole)
+    if cap_height > 1.0e-12:
+        radius = max(_source_cap_radius(throat_radius, geometry), throat_radius * 1.001)
+        sphere_center = np.array(center, dtype=np.float64)
+        sphere_center[2] += sign * (cap_height - radius)
 
     radial_lines: dict[int, int] = {}
     radial_indices = range(n_phi) if geometry.closed else (0, n_phi - 1)
@@ -553,20 +586,16 @@ def _add_source_surfaces(
         if cap_height <= 1.0e-12:
             radial_lines[i] = builder.line_tags(builder.point("inner", i, 0), pole_tag)
             continue
-        control_tags = [builder.point("inner", i, 0)]
-        radius = max(_source_cap_radius(throat_radius, geometry), throat_radius * 1.001)
-        control_tags.extend(
-            builder.add_point(point)
-            for point in _rounded_cap_radial_control_points(
-                ring[i],
-                center,
-                throat_radius=throat_radius,
-                radius=radius,
-                sign=sign,
-            )
+        azimuth = math.atan2(ring[i][1] - center[1], ring[i][0] - center[0])
+        on_sphere = _cap_constraint_points(
+            sphere_center, radius=radius, throat_radius=throat_radius, sign=sign,
+            azimuths=[azimuth],
         )
-        control_tags.append(pole_tag)
-        radial_lines[i] = builder.bspline_tags(control_tags)
+        radial_lines[i] = builder.interpolating_spline_tags([
+            builder.point("inner", i, 0),
+            *(builder.add_point(point) for point in reversed(on_sphere)),
+            pole_tag,
+        ])
 
     surfaces: list[tuple[int, int]] = []
     cap_boundary: list[int] = []
@@ -584,5 +613,9 @@ def _add_source_surfaces(
                 )
             )
     if not closed and cap_boundary:
-        surfaces.append(builder.surface([*cap_boundary, radial_lines[n_phi - 1], -radial_lines[0]]))
+        through = [] if cap_height <= 1.0e-12 else _open_cap_constraint_tags(
+            ring[0], ring[n_phi - 1], sphere_center,
+            radius=radius, throat_radius=throat_radius, sign=sign,
+        )
+        surfaces.append(builder.surface([*cap_boundary, radial_lines[n_phi - 1], -radial_lines[0]], through=through))
     return surfaces

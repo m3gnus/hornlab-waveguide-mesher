@@ -776,7 +776,8 @@ def _ruled(a: int, b: int) -> list[tuple[int, int]]:
 def _cap(geometry, points, first):
     from .builders._occ import require_gmsh, make_planar_fill_from_boundary, extreme_boundary_loop_curves
     from .builders.point_grid_sources import (_source_cap_height, _throat_radius,
-                                               _source_cap_radius, _occ_rounded_cap_on_wall_rim)
+                                               _source_cap_radius, _occ_rounded_cap_on_wall_rim,
+                                               _open_cap_constraint_tags)
     gmsh = require_gmsh()
     radius = _throat_radius(points, closed=geometry.closed)
     height = _source_cap_height(radius, geometry) if geometry.source_shape == 1 else 0
@@ -796,10 +797,14 @@ def _cap(geometry, points, first):
         raise ValueError('FREEFORM corner source cap has no unique open rim')
     sign = -1 if geometry.source_curv == -1 else 1
     pole = gmsh.model.occ.addPoint(0, 0, center[2] + sign * height)
-    sphere = gmsh.model.occ.addPoint(0, 0, center[2] + sign * (height - _source_cap_radius(radius, geometry)))
+    sphere_radius = max(_source_cap_radius(radius, geometry), radius * 1.001)
+    sphere_center = center + [0., 0., sign * (height - sphere_radius)]
+    sphere = gmsh.model.occ.addPoint(*sphere_center)
     arcs = [gmsh.model.occ.addCircleArc(end, sphere, pole) for end in ends]
     loop = gmsh.model.occ.addCurveLoop([*curves, arcs[1], -arcs[0]])
-    return [(2, int(gmsh.model.occ.addSurfaceFilling(loop)))]
+    through = _open_cap_constraint_tags(points[0, 0], points[-1, 0], sphere_center,
+                                        radius=sphere_radius, throat_radius=radius, sign=sign)
+    return [(2, int(gmsh.model.occ.addSurfaceFilling(loop, pointTags=through)))]
 
 
 MAX_CORNER_REFINEMENTS = 4

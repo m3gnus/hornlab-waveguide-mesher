@@ -11,9 +11,13 @@ from ._occ import (
     require_gmsh,
 )
 
-def _safe_surface_from_curves(curves: list[int]) -> tuple[int, int]:
+def _safe_surface_from_curves(
+    curves: list[int], *, through: list[int] | None = None
+) -> tuple[int, int]:
     gmsh = require_gmsh()
     loop = int(gmsh.model.occ.addCurveLoop([int(c) for c in curves]))
+    if through:
+        return (2, int(gmsh.model.occ.addSurfaceFilling(loop, pointTags=through)))
     try:
         surf = int(gmsh.model.occ.addPlaneSurface([loop]))
     except Exception:
@@ -154,6 +158,12 @@ class _SharedSurfaceBuilder:
         self.knot_spline_cache[key] = tag
         return tag
 
+    def interpolating_spline_tags(self, point_tags: list[int]) -> int:
+        """A curve through every point, where a B-spline only follows its controls."""
+        tag = int(self.gmsh.model.occ.addSpline([int(p) for p in point_tags]))
+        self.curve_ends[tag] = (int(point_tags[0]), int(point_tags[-1]))
+        return tag
+
     def spline(self, points: list[tuple[str, int, int]]) -> int:
         return self.bspline_tags([self.point(*point) for point in points])
 
@@ -162,13 +172,16 @@ class _SharedSurfaceBuilder:
         self.curve_ends[tag] = (int(start), int(end))
         return tag
 
-    def surface(self, curves: list[int]) -> tuple[int, int]:
+    def surface(
+        self, curves: list[int], *, through: list[int] | None = None
+    ) -> tuple[int, int]:
+        """Face on these curves, passing through the given points if there are any."""
         _refuse_tolerance_merged_vertices([
             vertex
             for curve in curves
             for vertex in self.curve_ends.get(abs(int(curve)), ())
         ])
-        return _safe_surface_from_curves(curves)
+        return _safe_surface_from_curves(curves, through=through)
 
     def quad(
         self,
