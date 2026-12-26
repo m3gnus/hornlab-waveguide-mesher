@@ -4,7 +4,7 @@ import math
 
 import pytest
 
-from hornlab_mesher.config_parser import parse_text_config
+from hornlab_mesher.config_parser import ConfigError, parse_text_config
 from hornlab_mesher.profile_common import eval_param
 
 OSSE = "OSSE = {\n L = 120\n r0 = 12.7\n a0 = 10\n a = 45\n k = 1\n s = 0.7\n n = 4\n q = 0.99\n}\n"
@@ -31,5 +31,20 @@ def test_an_infinite_baffle_has_no_box():
     assert not parse_text_config(text + BOX % ("19,19,19,19", "280")).get("enclosure")
 
 
-def test_an_abec_block_does_not_choose_the_baffle():
-    assert parse_text_config(OSSE + "ABEC = {\n SimType = 2\n}\n")["mode"] == parse_text_config(OSSE)["mode"]
+@pytest.mark.parametrize("item", [
+    "ABEC = {\n SimType = 2\n}\n", "Output = {\n STL = 0\n}\n", "Mesh = {\n LengthSegments = 60\n}\n",
+    "Source = {\n Shape = 2\n}\n", "Report =\n",
+])
+def test_ath_passes_over_these(item):
+    assert parse_text_config(item + OSSE) == parse_text_config(OSSE)
+
+
+def test_a_new_import_has_aths_rows_when_the_file_names_none():
+    assert parse_text_config(OSSE)["mesh"]["lengthSegments"] == 30
+    assert parse_text_config(OSSE + "Mesh.LengthSegments = 12\n")["mesh"]["lengthSegments"] == 12
+
+
+def test_a_report_that_is_never_closed_takes_the_rest_of_the_file():
+    assert parse_text_config(OSSE + "Report = {\n Title = x\nRot = 7\n") == parse_text_config(OSSE)
+    with pytest.raises(ConfigError, match="never closed"):
+        parse_text_config(OSSE.replace("}\n", ""))

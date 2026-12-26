@@ -224,7 +224,8 @@ def _parse_ath_blocks(
             blocks[stack[0]][key] = value
         elif len(stack) == 2 and stack[0] == "Mesh.Enclosure" and stack[1] in ATH_LF_BLOCKS:
             blocks[stack[0]][f"{stack[1]}.{key}"] = value
-    if stack:
+    # ATH takes the rest of the file into a report or solver block that is never closed.
+    if stack and not _ath_item_ignored(stack[0], block=True):
         raise ath_refusal(f"block {stack[-1]!r} is never closed")
     for name, declarations in profiles.items():
         if len(declarations) > 1:
@@ -272,6 +273,7 @@ _IGNORED_ATH_KEYS = frozenset(
         "OutputRootDir",
         "MeshCmd",
         "GnuplotPath",
+        "Report",  # as a line instead of a block
         # ATH User Guide 4.1.1: only active for Throat.Profile = 3, which
         # this importer refuses in _reject_unsupported_ath_keys.
         "CircArc.TermAngle",
@@ -279,9 +281,9 @@ _IGNORED_ATH_KEYS = frozenset(
     }
 )
 # Block names are compared without their ``:<tag>`` suffix (``GridExport:f360``).
-# ATH reads the ABEC settings only from dotted names, so an ``ABEC = {...}``
-# block does not even select the topology.
-_IGNORED_ATH_BLOCKS = frozenset({"ABEC", "Report", "GridExport", "FRDExport", "RespExport"})
+# ATH reads the ABEC and Output settings only from dotted names, so an
+# ``ABEC = {...}`` block does not even select the topology.
+_IGNORED_ATH_BLOCKS = frozenset({"ABEC", "Output", "Report", "GridExport", "FRDExport", "RespExport"})
 
 # Top-level keys read directly rather than through a mapping table.
 _KNOWN_TOP_LEVEL_KEYS = frozenset({"ABEC.SimType", "Simulation.SimType", "Scale", "Throat.Profile", "Length.Mode", "NAC"})
@@ -361,12 +363,14 @@ def _ath_ignore_reason(name: str, *, block: bool) -> str | None:
         return "this mesher owns its meshing instead of ATH's external mesh command"
     if not block and base == "GnuplotPath":
         return "ATH's plotting executable does not change geometry or the source"
+    if not block and base == "Report":
+        return "ATH report layout"
     if not block and base in _IGNORED_ATH_MESH_OUTPUT_KEYS:
         return "ATH mesh-output setting: this mesher owns its meshing and writes its own mesh files"
     if not block and base == "CircArc.TermAngle":
         return "ATH applies it only to Throat.Profile = 3; this importer supports only the OS-SE profile (1)"
-    if block and base == "ABEC":
-        return "ATH reads these settings only when written as ABEC.<name> = <value>"
+    if block and base in {"ABEC", "Output"}:
+        return f"ATH reads these settings only when written as {base}.<name> = <value>"
     if block and base in _IGNORED_ATH_BLOCKS:
         return "ATH report layout" if base == "Report" else "ATH coordinate/response export settings"
     return None

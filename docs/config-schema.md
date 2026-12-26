@@ -42,13 +42,16 @@ Numeric profile expressions accept `p` (azimuth in radians), `pi`, `e`, and
 the scalar ATH C99 functions: `abs acos acosh asin asinh atan atan2 atanh
 cbrt ceil copysign cos cosh deg erf erfc exp exp2 expm1 fdim floor fma max
 min fmod gamma hypot ldexp lgamma log log10 log1p log2 logb nearbyint
-nextafter pow rad remainder round scalbn sf sin sinh sqrt tan tanh trunc`.
+nextafter pow rad remainder round scalbn sf sin sinh sqrt tan tanh trunc
+trwd trwu`.
 `deg` converts radians to degrees; `rad` converts degrees to radians.
 `log` is natural logarithm. `round` rounds ties away from zero;
 `nearbyint` uses ties to even (the default C rounding mode).
 `sf(m,n1,n2,n3,a,b,p)` evaluates
 `(|cos(m*p/4)/a|^n2 + |sin(m*p/4)/b|^n3)^(-1/n1)`.
-ATH V2026-09a exports verify the `sf` argument order, non-unit axes and odd
+`trwu(x0,x1,n,x)` is 0 below `x0`, 1 from `x1` on and
+`sin(pi/2*(x-x0)/(x1-x0))^n` between; `trwd` is 1, 0 and the same with `cos`.
+ATH V2026-09a exports verify both, the `sf` argument order, non-unit axes and odd
 symmetries, plus natural `log` and `round(2.5) = 3`.
 `frexp` and `modf` are refused by name because they return two values.
 Only direct whitelisted function calls are allowed; attributes, builtins and
