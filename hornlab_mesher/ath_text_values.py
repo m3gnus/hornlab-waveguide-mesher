@@ -430,6 +430,39 @@ def _read_newer_settings(reader: _Reader, flat: MutableMapping[str, str],
                           "Remove the setting, or remove the version comment at the top of the file to apply it")
 
 
+_BOX = "Mesh.Enclosure"
+
+
+def _read_enclosure(reader: _Reader, flat: MutableMapping[str, str],
+                    blocks: MutableMapping[str, MutableMapping[str, str]]) -> None:
+    """The box as ATH takes it: none in an infinite baffle, and only the number at the start of each size."""
+    box = blocks.get(_BOX, {})
+    dotted = [key for key in flat if key.startswith(_BOX + ".")]
+    if not dotted and not any(not key.startswith("_") for key in box):
+        return
+    sim_type = flat.get("ABEC.SimType", flat.get("Simulation.SimType"))
+    if sim_type is not None and _is_plain(sim_type.strip()) and float(sim_type) == 1:
+        blocks.pop(_BOX, None)
+        for key in dotted:
+            del flat[key]
+        reader.notes.append((_BOX, "", "ATH builds no enclosure with ABEC.SimType = 1, which puts the horn in an "
+                                       "infinite baffle. Nor does this import. Use ABEC.SimType = 2 for the enclosure."))
+        return
+    for items, prefix in ((box, ""), (flat, _BOX + ".")):
+        for key in ("Depth", "EdgeRadius"):
+            if items.get(prefix + key, "").strip():
+                reader.number(items, prefix + key, name=f"{_BOX}.{key}")
+        spacing = items.get(prefix + "Spacing", "")
+        sizes = [part.strip() for part in spacing.split(",")]
+        if len(sizes) == 4 and not all(map(_is_plain, sizes)):
+            read = [_leading_number(size) for size in sizes]
+            if not all(map(math.isfinite, read)):
+                raise ath_refusal(f"{_BOX}.Spacing = {spacing} is not a finite number")
+            items[prefix + "Spacing"] = used = ",".join(map(_format, read))
+            reader.notes.append((f"{_BOX}.Spacing", spacing, "ATH reads only the number at the start of each margin of "
+                                                             f"{_BOX}.Spacing and uses {used}. So does this import."))
+
+
 def read_ath_text_values(
     flat: MutableMapping[str, str], blocks: MutableMapping[str, MutableMapping[str, str]],
     *, legacy: bool = False,
@@ -447,6 +480,7 @@ def read_ath_text_values(
     if block is None and not any(key in flat for key in ("Coverage.Angle", "Length", "Term.n")):
         return []  # no horn profile; the reader refuses the file
     reader = _Reader()
+    _read_enclosure(reader, flat, blocks)
 
     # ATH reads the morph and the guiding curve only from dotted names.
     for prefix, names in (("Morph", ("Morph", "MORPH")), ("GCurve", ("GCurve", "GCURVE"))):

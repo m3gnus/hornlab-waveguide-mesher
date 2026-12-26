@@ -279,7 +279,9 @@ _IGNORED_ATH_KEYS = frozenset(
     }
 )
 # Block names are compared without their ``:<tag>`` suffix (``GridExport:f360``).
-_IGNORED_ATH_BLOCKS = frozenset({"Report", "GridExport", "FRDExport", "RespExport"})
+# ATH reads the ABEC settings only from dotted names, so an ``ABEC = {...}``
+# block does not even select the topology.
+_IGNORED_ATH_BLOCKS = frozenset({"ABEC", "Report", "GridExport", "FRDExport", "RespExport"})
 
 # Top-level keys read directly rather than through a mapping table.
 _KNOWN_TOP_LEVEL_KEYS = frozenset({"ABEC.SimType", "Simulation.SimType", "Scale", "Throat.Profile", "Length.Mode", "NAC"})
@@ -363,6 +365,8 @@ def _ath_ignore_reason(name: str, *, block: bool) -> str | None:
         return "ATH mesh-output setting: this mesher owns its meshing and writes its own mesh files"
     if not block and base == "CircArc.TermAngle":
         return "ATH applies it only to Throat.Profile = 3; this importer supports only the OS-SE profile (1)"
+    if block and base == "ABEC":
+        return "ATH reads these settings only when written as ABEC.<name> = <value>"
     if block and base in _IGNORED_ATH_BLOCKS:
         return "ATH report layout" if base == "Report" else "ATH coordinate/response export settings"
     return None
