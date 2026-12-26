@@ -128,6 +128,28 @@ def test_preview_lod_retains_authored_no_shrink_boundary(lod):
                                np.max(np.abs(expected[:,-1,:2]),axis=0), rtol=0, atol=2e-4)
 
 
+@pytest.mark.parametrize('lod', ['coarse', 'fine'])
+def test_a_denser_preview_does_not_enlarge_a_mouth_that_fits(lod):
+    # The wall stands out only between the 16 authored azimuths, so ATH
+    # V2026-09a leaves the mouth at 300 x 360 mm.
+    from hornlab_mesher.preview import build_preview_geometry, PreviewOptionsV1
+    text = (FIXTURES / 'o-m-240-360-a0-n32-l20.cfg').read_text()
+    for old, new in (('L = 120', 'L = 100'), ('50 - 15*sin(p)^2', '43 + 12*sin(2*p)^2'), ('TargetWidth = 240', 'TargetWidth = 300'),
+                     ('AngularSegments = 32', 'AngularSegments = 16\nMesh.CornerSegments = 0')):
+        assert text.count(old) == 1
+        text = text.replace(old, new)
+    cfg = parse_text_config(text)
+    assert build_point_grid_arrays(build_geometry_params(cfg)[0])['morph_half_dimensions'] == [150, 180]
+    cfg['mode'] = 'bare'
+    cfg['mesh']['wallThickness'] = 0
+    preview = build_preview_geometry(cfg, PreviewOptionsV1(
+        lod=lod, include_curvature=False, include_outer=False, include_enclosure=False,
+        include_source_cap=False, include_rear_cap=False))
+    points = np.asarray(next(s for s in preview.surfaces if s.role == 'horn.inner').positions).reshape(-1, 3)
+    mouth = points[np.abs(points[:, 2] - 100) < 2e-4, :2]
+    assert 2*np.abs(mouth).max(axis=0) == pytest.approx([300, 360], abs=2e-4)
+
+
 @pytest.mark.parametrize('name', ['r-slot', 'r-ext', 'o-m-240-360-a0-n32-l20',
                                   'r-m-240-360-a0-n32-l20'])
 def test_corrected_wall_reaches_mesh_and_reopened_step(tmp_path, name):

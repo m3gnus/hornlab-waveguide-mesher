@@ -73,6 +73,7 @@ from .text_import import (
     uses_v2_text_import_geometry,
     uses_v3_text_import_geometry,
     uses_v4_text_import_geometry,
+    uses_v5_text_import_geometry,
 )
 from .throat_stretch import COMPOSITION_PROFILE_KEYS, COMPOSITION_GUIDE_KEYS, canonical_stretch_params, validate_stretch_composition, stretch_config_errors, stretch_is_inactive, validate_supplied_stretch
 from .text_import import TEXT_IMPORT_VERSION_KEY, uses_text_import_geometry
@@ -2178,8 +2179,9 @@ def retain_ath_import_construction(config: Mapping[str, Any]) -> dict[str, Any]:
     requested = _requested_axial_layout(params, formula)
     if requested["morph_angle_map"] is None:
         # No boundary expansion occurred: retain the established preview
-        # construction for imports outside this correction.
-        return dict(config)
+        # construction for imports outside this correction. For V5, denser
+        # azimuths must not find a deficit that the authored ones do not have.
+        return retain_ath_morph_construction(config, requested) if uses_v5_text_import_geometry(params) else dict(config)
     return _retain_requested_layout(config, requested)
 
 
