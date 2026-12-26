@@ -140,7 +140,7 @@ def test_a_part_of_the_horn_is_cut_from_the_same_wall(name: str, quadrants: str)
     (OSSE % "" + "Rot = 5*(p > 1)\n", "cannot calculate with the answer of a comparison"),
     (OSSE % "" + "Rot = p > 1\n", "gives the answer of a comparison and not a number"),
     (OSSE % "" + "Rot = p > 1 and 45\n", "gives the answer of a comparison and not a number"),
-    (OSSE % "" + "Rot = p and 45 or 40\n", "a 0 in front of and/or counts as a yes in ATH"),
+    (OSSE % "" + "Rot = p and 45 or 40\n", r"ATH takes p in front of .* for a yes also where it is 0, .* for example p > 0"),
     (OSSE % "" + "Rot = 0 < p < 2 and 5 or 0\n", "it compares only two values at a time"),
     (OSSE % "" + "Rot = p != 1 and 5 or 0\n", "it does not know !="),
     (OSSE % "" + "Rot = 1_0 + 2\n", "a number written like that"),
@@ -369,3 +369,82 @@ def test_a_superellipse_guide_passes_over_superformula_values() -> None:
     guide = OSSE % "" + "GCurve.Type = 1\nGCurve.Width = 260\n"
     np.testing.assert_array_equal(_wall(parse_text_config(guide + "GCurve.SF = 1,1,4,4,4,4\nGCurve.SF.m1 = 4\n")),
                                   _wall(parse_text_config(guide)))
+
+
+def _with_named_values(text: str, refusal: Exception) -> str:
+    """The text with every value that a refusal names, as a person would type it."""
+    said = str(refusal).replace("\u201c", "").replace("\u201d", "") + " " + getattr(refusal, "next_step", "").replace("\u201c", "").replace("\u201d", "")
+    number, setting = r"([\d.]*\d)", r"((?:Morph|Mesh|GCurve)\.\w+)"
+    named = [found for one in re.findall(rf"Set ({setting[1:-1]} to {number}(?: and {setting[1:-1]} to {number})*)", said)
+             for found in re.findall(rf"{setting} to {number}", one[0])]
+    named += re.findall(rf"{setting} a value, for example {number}", said)
+    named += [("Morph.CornerRadius", value) for value in re.findall(rf"Use (?:at most )?{number}", said)]
+    assert named, said
+    for name, value in named:
+        text = re.sub(rf"(?m)^{re.escape(name)} = .*\n", "", text) + f"{name} = {value}\n"
+    return text
+
+
+GUIDE_300 = "GCurve.Type = 1\nGCurve.Width = {}\nMorph.TargetShape = 1\n"
+ALMOST_SQUARE = "Morph.TargetShape = 1\nMorph.TargetWidth = 400\nMorph.TargetHeight = 400.0001\nMorph.CornerRadius = 200\n"
+LIFTED = (ROSSE % "").replace("R = 180", "R = 180 + 0.1*cos(2*p)")
+
+
+@pytest.mark.parametrize("text,settings", [
+    # Three at once: the corner, the points for it, and the odd one left over.
+    (OSSE % "" + SQUARE.replace("= 6", "= 8") + "Morph.CornerRadius = 160\nMesh.AngularSegments = 24\n",
+     ["Morph.CornerRadius", "Mesh.AngularSegments", "Mesh.CornerSegments"]),
+    (OSSE % "" + ALMOST_SQUARE, ["Morph.CornerRadius", "Mesh.CornerSegments"]),
+    (WHOLE + "Morph.TargetShape = 1\nMorph.CornerRadius = 150\n", ["Morph.TargetWidth", "Morph.TargetHeight", "Morph.CornerRadius"]),
+    (OSSE % "" + "Morph.TargetShape = 1\nMorph.TargetWidth = 60\nMorph.TargetHeight = 50\n", ["Morph.CornerRadius"]),
+    (OSSE % "" + GUIDE_300.format(60) + "Morph.CornerRadius = 100\n", ["GCurve.Width", "Morph.CornerRadius"]),
+    ((OSSE % "").replace("a0 = 10", "a0 = -30") + "GCurve.Type = 1\nGCurve.Width = 100\n", ["GCurve.Width"]),
+    (UNEVEN + GUIDE + "Morph.TargetWidth = 300\nMorph.TargetHeight = 240\nMesh.AngularSegments = 32\n",
+     ["Morph.TargetWidth", "Morph.TargetHeight"]),
+])
+def test_doing_what_one_refusal_says_opens_the_file(text: str, settings: list[str]) -> None:
+    with pytest.raises(ConfigError) as refused:
+        parse_text_config(text)
+    assert all(name in str(refused.value) for name in settings)
+    assert np.isfinite(_wall(parse_text_config(_with_named_values(text, refused.value)))).all()
+
+
+def test_a_morph_start_between_two_rows_names_a_start_that_opens() -> None:
+    for fixed in range(5, 90):
+        text = LIFTED + RECTANGLE + f"Morph.FixedPart = {fixed / 100}\nMesh.LengthSegments = 40\nMesh.AngularSegments = 32\n"
+        try:
+            parse_text_config(text)
+        except ConfigError as refusal:
+            assert "falls between two mesh rows" in str(refusal)
+            assert np.isfinite(_wall(parse_text_config(_with_named_values(text, refusal)))).all()
+            return
+    pytest.fail("no start fell between two rows")
+
+
+def test_every_fault_of_the_text_is_named_at_once() -> None:
+    text = ((OSSE % "").replace("a = 45", "a = 2**5").replace("12.7", "-3") + "Rot = foo(p)\nMesh.LengthSegments = 9.5\n"
+            "GCurve.Type = 1\nMorph.TargetShape = 4\n")
+    with pytest.raises(ConfigError) as refused:
+        parse_text_config(text)
+    said = str(refused.value)
+    for name in ("OSSE.a =", "OSSE.r0 =", "Rot =", "Mesh.LengthSegments =", "GCurve.Width", "Morph.TargetShape ="):
+        assert said.count(name) == 1, name
+    assert "Make all 6 changes" in refused.value.next_step
+
+
+def test_a_corner_of_half_a_nearly_square_mouth_is_judged_as_in_a_square() -> None:
+    for corner_segments in (6, 7):
+        with pytest.raises(ConfigError, match=r"is half of both sides of the mouth.* Use 199\.99 or less"):
+            parse_text_config(OSSE % "" + ALMOST_SQUARE + f"Mesh.CornerSegments = {corner_segments}\n")
+    parse_text_config(OSSE % "" + ALMOST_SQUARE.replace("400.0001", "400.01"))
+
+
+@pytest.mark.parametrize("morph", ["", "Morph.TargetShape = 0\n", "Morph.TargetShape = 2\n"], ids=["none", "off", "circle"])
+def test_corner_segments_do_not_matter_without_a_rectangle(morph: str, caplog: pytest.LogCaptureFixture) -> None:
+    plain = _wall(parse_text_config(OSSE % "" + morph))
+    for value in ("x", "4.5", "4", "12"):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            wall = _wall(parse_text_config(OSSE % "" + morph + f"Mesh.CornerSegments = {value}\n"))
+        np.testing.assert_array_equal(wall, plain)
+        assert ("ATH uses Mesh.CornerSegments only for a rectangular mouth" in caplog.text) == (value in {"x", "4.5"})

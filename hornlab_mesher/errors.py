@@ -85,6 +85,17 @@ def ath_refusal(diagnostic: str) -> UserRefusal:
     return UserRefusal("ATH text", message.rstrip(".") + ".", step, diagnostic=diagnostic)
 
 
+def join_ath_refusals(refusals: list[UserRefusal]) -> UserRefusal:
+    """One refusal that names every change a file needs, in the order they were found."""
+    if len(refusals) == 1:
+        return refusals[0]
+    generic = ath_refusal("x").next_step
+    parts = [refusal.user_message + ("" if refusal.next_step == generic else " " + refusal.next_step) for refusal in refusals]
+    return UserRefusal("ATH text", " ".join(f"{number}. {part}" for number, part in enumerate(parts, 1)),
+                       f"Make all {len(refusals)} changes in the ATH text, then import it again.",
+                       diagnostic="; ".join(str(refusal) for refusal in refusals))
+
+
 def profile_refusal(diagnostic: str) -> UserRefusal:
     """Wording for authored FREEFORM controls, never for numerical invariants."""
     import re
