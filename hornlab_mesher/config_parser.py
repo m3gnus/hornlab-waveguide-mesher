@@ -1439,14 +1439,14 @@ def parse_text_config(content: str) -> dict[str, Any]:
         build_geometry_params(config)
     if imported_geometry and saved_geometry_version is None and "morphTarget" in morph:
         from .config_builder import build_geometry_params
-        from .profile_sampling import validate_ath_automatic_corner_import, validate_ath_rosse_rectangle_import
+        from .profile_sampling import validate_ath_rectangle_import, validate_ath_rosse_rectangle_import
         try:
             params = build_geometry_params(config)[0]
         except (ArithmeticError, ValueError):
             params = None  # reported by the build, as before
         if params is not None:
             validate_ath_rosse_rectangle_import(params)
-            validate_ath_automatic_corner_import(params)
+            validate_ath_rectangle_import(params)
     if throat_controls is not None:
         from .adapter_controls import ath_import_config
         return ath_import_config(config, throat_controls, ath_version=ath_version)

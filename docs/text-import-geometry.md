@@ -138,14 +138,22 @@ How ATH builds the wall:
 - An OSSE mouth that ATH enlarges keeps the walls of the first quadrant and
   mirrors them; an R-OSSE keeps all its walls.
 - A mouth that is larger than the target only at negative x is not enlarged.
+- A mouth is enlarged once. The enlarged rectangle moves the walls to other
+  azimuths; a wall that then lies outside it does not enlarge the mouth again.
 - A half or a quarter of the horn (`Mesh.Quadrants`) is cut from the whole one: the
   mouth is sized from all its walls, also where the horn is not symmetrical.
 - `Mesh.ThroatExtSegments` applies to files of either age.
-- A side of the rectangle too short for an interval of its own gets none.
+- The corner of the rectangle takes its `Mesh.CornerSegments` points first. The two
+  sides share what is left, and a side too short for an interval of its own gets
+  none.
 
 Refused, because ATH builds no such horn or a match has not been shown: an OSSE
 morph with a varying length, an R-OSSE wall that crosses the axis, a corner radius larger than half a side of the
-rectangle, a varying `Scale`, `Scale.Z`, `tmax`, `s1` or `s2`, a negative OSSE
+rectangle, more corner intervals than a quarter of `Mesh.AngularSegments` holds
+(ATH then writes a broken mouth), a mouth rectangle that a rounding error decides
+(a target left out where the guiding curve makes the mouth a whole number of
+millimetres, or an odd number of points to share between two sides that only
+differ by rounding), a varying `Scale`, `Scale.Z`, `tmax`, `s1` or `s2`, a negative OSSE
 slot, and `Scale.Z` or `s1`/`s2` in a block file of V2025-06 or earlier, which that
 version ignores and later ones apply.
 

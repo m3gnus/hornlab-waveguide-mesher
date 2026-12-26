@@ -71,6 +71,21 @@ def test_a_design_saved_as_v4_keeps_its_own_wall(name: str) -> None:
     assert np.abs(saved - _ath(name)).max() > 0.1
 
 
+@pytest.mark.parametrize("header,name,places,total", [
+    (STAMP.format("ath-2026-09a-v4"), "mouth_enlarged_once", 32, 63144.351566),
+    (STAMP.format("ath-2026-09a-v4"), "one_point_for_a_side", 28, 50820.40303),
+    (STAMP.format("ath-2026-09a-v4"), "points_for_the_corner_only", 24, 43213.314869),
+    ("; Parameter config\n", "mouth_enlarged_once", 40, 64885.63051),
+    ("; Parameter config\n", "one_point_for_a_side", 32, 51133.972702),
+    ("; Parameter config\n", "points_for_the_corner_only", 24, 39099.962637),
+])
+def test_a_saved_rectangle_keeps_its_places_and_its_mouth(header: str, name: str, places: int, total: float) -> None:
+    # "; Parameter config" is how the first Waveguide Generator began a saved design. It reads like ATH's text, but is not one.
+    saved = _wall(parse_text_config(header + _text(name)))
+    assert len(saved) == places
+    assert float(np.abs(saved).sum()) == pytest.approx(total, abs=1e-5)
+
+
 @pytest.mark.parametrize("name", ["steep_rosse", "rotated_osse_rectangle", "slot_fixed_part_rosse"])
 def test_scalar_and_array_profiles_agree(name: str) -> None:
     params = build_geometry_params(parse_text_config(_text(name)))[0]
@@ -123,6 +138,34 @@ def test_a_part_of_the_horn_is_cut_from_the_same_wall(name: str, quadrants: str)
 def test_what_cannot_match_is_refused_by_name(text: str, message: str) -> None:
     with pytest.raises((ConfigError, ValueError), match=message):
         _wall(parse_text_config(text))
+
+
+GUIDE = "GCurve.Type = 1\nGCurve.Width = 300\nGCurve.AspectRatio = 0.8\nMorph.TargetShape = 1\nMorph.CornerRadius = 20\n"
+SQUARE = "Morph.TargetShape = 1\nMorph.TargetWidth = 300\nMorph.TargetHeight = 300\nMesh.CornerSegments = 6\n"
+TIE = r"Mesh\.CornerSegments leaves an odd number of points for two equal sides .* Set Mesh\.CornerSegments to 7"
+
+
+@pytest.mark.parametrize("text,message", [
+    (OSSE % "" + RECTANGLE + "Mesh.AngularSegments = 24\nMesh.CornerSegments = 8\n",
+     r"Mesh\.CornerSegments asks for 7 intervals .* Set Mesh\.AngularSegments to 32 or more"),
+    (OSSE % "" + GUIDE + "Morph.TargetHeight = 260\n", r"Morph\.TargetWidth is not given, .* whether ATH takes 300 or 302 mm"),
+    (OSSE % "" + GUIDE + "Morph.TargetWidth = 310\n", r"Morph\.TargetHeight is not given, .* whether ATH takes 240 or 242 mm"),
+    ((OSSE % "").replace("a = 45", "a = 45 + 0.000001*cos(2*p)") + SQUARE + "Mesh.AngularSegments = 32\n", TIE),
+])
+def test_a_rectangle_ath_breaks_or_leaves_to_rounding_is_refused_at_import(text: str, message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        parse_text_config(text)
+    assert np.isfinite(_wall(parse_text_config(STAMP.format("ath-2026-09a-v4") + text))).all()
+
+
+@pytest.mark.parametrize("text", [
+    OSSE % "" + RECTANGLE + "Mesh.AngularSegments = 32\nMesh.CornerSegments = 8\n",
+    OSSE % "" + GUIDE + "Morph.TargetWidth = 310\nMorph.TargetHeight = 260\n",
+    (OSSE % "").replace("a = 45", "a = 45 + 0.000001*cos(2*p)") + SQUARE.replace("= 6", "= 7") + "Mesh.AngularSegments = 32\n",
+    OSSE % "" + SQUARE + "Mesh.AngularSegments = 32\n",
+])
+def test_what_those_refusals_ask_for_opens(text: str) -> None:
+    assert np.isfinite(_wall(parse_text_config(text))).all()
 
 
 def test_settings_only_the_newer_ath_reads_are_harmless_when_they_change_nothing() -> None:

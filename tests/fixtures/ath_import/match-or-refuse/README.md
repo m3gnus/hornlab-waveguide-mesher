@@ -19,6 +19,8 @@ profile block, were run in ATH V2025-06, the others in V2026-09a.
 | `lopsided_osse_kept_mouth` | A mouth too small only on the negative x side is not enlarged. |
 | `wall_across_axis`, `older_wall_across_axis` | Radii pushed across the axis: positive in V2026-09a, negative in V2025-06. |
 | `short_side` | A side too short for an interval of its own gets none. |
+| `mouth_enlarged_once` | ATH enlarges a mouth once, also when a wall is still outside the enlarged rectangle. |
+| `points_for_the_corner_only`, `one_point_for_a_side` | The corner takes its points first; the sides get what is left, down to nothing. |
 | `leading_numbers_and_limits` | Settings read as one leading number, and their limits. |
 | `superformula_list`, `superformula_members` | `GCurve.SF`, and 1 for a coefficient that is left out. |
 | `names_ath_passes_over` | Settings and a `Morph` block that ATH does not read. |

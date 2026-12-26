@@ -83,6 +83,8 @@ FREEFORM_CONTINUOUS_COLLAPSE_KEY = "_freeformContinuousCollapse"
 ACOUSTIC_MORPH_START_KEY = "_acousticMorphStart"
 ACOUSTIC_MORPH_DIMENSIONS_KEY = "_acousticMorphHalfDimensions"
 ACOUSTIC_MORPH_ANGLE_MAP_KEY = "_acousticMorphAngleMap"
+# A list the import check hands to the grid builder, to learn where ATH's mouth hangs on a rounding error.
+_IMPORT_CHECK_KEY = "_athImportCheck"
 ACOUSTIC_EXTENSION_SEGMENTS_KEY = "_acousticExtensionSegments"
 ACOUSTIC_AXIAL_STATIONS_KEY = "_acousticAxialStations"
 # The normalised station where an imported R-OSSE morph built ATH's way starts
@@ -1492,10 +1494,6 @@ def validate_ath_rosse_rectangle_import(params: Mapping[str, Any]) -> None:
             "Change “Morph.FixedPart” or “Mesh.LengthSegments” slightly, then try again.")
 
 
-#: A target settles within a few passes (at most 4 in 400 random lopsided horns).
-_MOST_MOUTH_PASSES = 200
-
-
 def _with_whole_mouth(params: Mapping[str, Any], formula: str, quadrants: str) -> Mapping[str, Any]:
     """Size a V5 morph from the whole mouth when only a part of the horn is built.
 
@@ -1523,19 +1521,60 @@ def _with_whole_mouth(params: Mapping[str, Any], formula: str, quadrants: str) -
             ACOUSTIC_MORPH_ANGLE_MAP_KEY: angle_map}
 
 
-def validate_ath_automatic_corner_import(params: Mapping[str, Any]) -> None:
-    """Refuse, at import, a corner that does not fit the size ATH takes from a small mouth.
+#: How far the solved coverage angle can leave the mouth from its guiding curve, with room to spare.
+_GUIDED_MOUTH_MM = 5.0e-5
 
-    A size that the file gives is judged on the text.
+
+def _hangs_on_rounding(params: Mapping[str, Any], raw: tuple[float, float],
+                       half: tuple[float, float], enlarged: bool) -> str | None:
+    """Why ATH's mouth rectangle depends on the last digits of its arithmetic, if it does."""
+    guided = _guiding_curve_active(params, 0.0)
+    if guided:
+        # Without a guiding curve such a mouth is exact (R-OSSE R = 150), and ATH takes the next millimetre.
+        for key, name, extent in (("morphWidth", "Morph.TargetWidth", raw[0]), ("morphHeight", "Morph.TargetHeight", raw[1])):
+            if eval_param(params.get(key), 0.0, 0.0) <= 0.0 and abs(extent - round(extent)) < _GUIDED_MOUTH_MM:
+                return (f"{name} is not given, and the guiding curve makes the mouth {2 * round(extent)} mm. A rounding error "
+                        f"then decides whether ATH takes {2 * round(extent)} or {2 * round(extent) + 2} mm. Give {name} a value")
+    touches = guided and min(abs(half[0] - raw[0]), abs(half[1] - raw[1])) < _GUIDED_MOUTH_MM
+    if not (half[0] != half[1] or touches or enlarged and raw[0] != raw[1]) or abs(half[0] - half[1]) > 2.0 * _GUIDED_MOUTH_MM:
+        return None
+    corner = _ath_corner_intervals(params)
+    if _morph_quadrant_budget(params, _sampling_angular_segments(params)) - corner & 1:
+        return ("Mesh.CornerSegments leaves an odd number of points for two equal sides of the mouth, and a rounding error "
+                f"decides which side ATH gives the extra one. Set Mesh.CornerSegments to {corner + 2}, or make "
+                "Morph.TargetWidth and Morph.TargetHeight differ")
+    return None
+
+
+def _ath_corner_intervals(params: Mapping[str, Any]) -> int:
+    return max(3, int(round(eval_param(params.get("cornerSegments"), 0.0, 0.0))) - 1)
+
+
+def validate_ath_rectangle_import(params: Mapping[str, Any]) -> None:
+    """Refuse, at import, a mouth rectangle that ATH breaks or leaves to a rounding error.
+
+    Also refuses a corner that does not fit the size ATH takes from a small
+    mouth. A size that the file gives is judged on the text.
     """
 
-    if _morph_target_shape(params, 0.0) != 1 or all(
-            eval_param(params.get(key), 0.0, 0.0) > 0.0 for key in ("morphWidth", "morphHeight")):
+    if _morph_target_shape(params, 0.0) != 1:
         return
+    corner_points = _ath_corner_intervals(params)
+    if _morph_quadrant_budget(params, _sampling_angular_segments(params)) < corner_points:
+        raise ath_refusal(
+            f"Mesh.CornerSegments asks for {corner_points} intervals on each corner, but Mesh.AngularSegments leaves fewer "
+            "for a quarter of the mouth. ATH then writes a broken mouth. "
+            f"Set Mesh.AngularSegments to {8 * math.ceil(corner_points / 2)} or more")
+    chance: list[str] = []
     try:
-        grid = build_point_grid_arrays({**params, "wallThickness": 0.0, "scale": 1.0, "rot": 0.0, "quadrants": 1234})
+        grid = build_point_grid_arrays({**params, "wallThickness": 0.0, "scale": 1.0, "rot": 0.0, "quadrants": 1234,
+                                        _IMPORT_CHECK_KEY: chance})
     except (ArithmeticError, ValueError):
         return  # not this check's concern; the build reports it
+    if chance:
+        raise ath_refusal(chance[0])
+    if all(eval_param(params.get(key), 0.0, 0.0) > 0.0 for key in ("morphWidth", "morphHeight")):
+        return
     corner = eval_param(params.get("morphCorner"), 0.0, 0.0)
     half = float(np.min(np.max(np.abs(np.asarray(grid["inner_grid"])[:, -1, :2]), axis=0)))
     if corner > half + 1.0e-9:
@@ -2438,9 +2477,9 @@ def build_point_grid_arrays(
             # quadrant and mirrors them into the other three.
             mirrored = formula == "OSSE" and uses_v5_text_import_geometry(params)
             if formula == "R-OSSE" and uses_v5_text_import_geometry(params):
-                # Refuses a depth on which ATH builds no rectangle; the target may never settle there.
+                # Refuses a depth on which ATH builds no rectangle, before any target is sized on it.
                 _ath_builds_rosse_morph(body_params, z_values)
-            passes = 0
+            enlarged = False
             while True:
                 new_angles, full_circle = _angle_list(
                     params,
@@ -2459,18 +2498,15 @@ def build_point_grid_arrays(
                         raw_radials, z_values, throat_prefix = _raw_radial_grid(
                             body_params, angles, t_values, t_unit_values, formula, exponent, aspect_ratio, n_length
                         )
-                if not ath_no_shrink or fixed_dimensions is not None:
-                    break
+                if not ath_no_shrink or fixed_dimensions is not None or (
+                        enlarged and uses_v5_text_import_geometry(params)):
+                    break  # ATH enlarges once; saved designs before V5 repeat until nothing is left
                 width, height = _ath_no_shrink_half_dimensions(
                     params, angles, raw_radials[:, -1], resolved_half_width, resolved_half_height
                 )
                 if max(width-resolved_half_width, height-resolved_half_height) <= 1e-9:
                     break
-                passes += 1
-                if passes > _MOST_MOUTH_PASSES and uses_v5_text_import_geometry(params):
-                    raise ath_refusal("Morph.TargetWidth and Morph.TargetHeight: the mouth is larger than this target, and "
-                                      "enlarging the target does not come to an end. Give a larger target, or set "
-                                      "Morph.AllowShrinkage = 1")
+                enlarged = True
                 if source_angles is None:
                     source_angles = angles.copy()
                     if mirrored:
@@ -2480,6 +2516,11 @@ def build_point_grid_arrays(
                             angles, t_values, t_unit_values, formula, exponent, aspect_ratio, n_length
                         )
                 resolved_half_width, resolved_half_height = width, height
+            if _IMPORT_CHECK_KEY in params:
+                reason = _hangs_on_rounding(params, (raw_half_width, raw_half_height),
+                                            (resolved_half_width, resolved_half_height), enlarged)
+                if reason:
+                    params[_IMPORT_CHECK_KEY].append(reason)
             if source_angles is not None:
                 final_angles = angles
                 turn = 0.0 if mirrored else math.tau

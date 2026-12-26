@@ -866,8 +866,8 @@ def _rounded_rect_quadrant_layout(
     in .5 rounds up, also when symmetric spans leave it a rounding error short (GridExport probes: CornerSegments 0-4 give three, 5 four,
     8 seven, 12 eleven). Without it the arc keeps three intervals and the
     split rounds half to even, as native designs always have.
-    ``ath_exact_sides`` (new imports) also lets a very short side go without an
-    interval of its own, as ATH does, where two or more are left for the sides.
+    ``ath_exact_sides`` (new imports) gives the sides what the arc leaves, down
+    to nothing, as ATH does. A side without an interval ends on the arc's next point.
     """
 
     points_per_quadrant = max(1, int(points_per_quadrant))
@@ -908,8 +908,9 @@ def _rounded_rect_quadrant_layout(
             int(round(share)) if ath_corner_segments is None else int(math.floor(share + 0.5 + 1.0e-9)),
         )
         side2_segments = max(1, side_segments - side1_segments)
-        if ath_exact_sides and points_per_quadrant - arc_segments >= 2:
-            side1_segments = int(math.floor(share + 0.5 + 1.0e-9))
+        if ath_exact_sides and points_per_quadrant >= arc_segments:
+            side_segments = points_per_quadrant - arc_segments
+            side1_segments = int(math.floor(side_segments * span1 / max(span1 + span2, 1.0e-12) + 0.5 + 1.0e-9))
             side2_segments = side_segments - side1_segments
     return _RoundedRectQuadrantLayout(
         theta1=theta1,
