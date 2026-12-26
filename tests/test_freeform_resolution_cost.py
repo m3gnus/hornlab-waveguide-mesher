@@ -4,9 +4,11 @@ Each case compares the control polygon, polynomial coefficients and handle
 factors, including recovery cases whose factors are below one. Both trees run
 here, so the last bit of a platform's sine cannot fail the comparison.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import subprocess
 import sys
 import time
@@ -48,7 +50,12 @@ def base_arrays(tmp_path_factory):
 
 @pytest.mark.parametrize('index', range(len(CASES)))
 def test_resolver_bytes(base_arrays, index):
-    for name, array in resolve_arrays(CASES[index]).items():
+    arrays = resolve_arrays(CASES[index])
+    # Keep the original byte pins on their reference platform. A dependency
+    # change could otherwise shift the archived and current results together.
+    if sys.platform == 'darwin' and platform.machine() == 'arm64':
+        assert [hashlib.sha256(a.tobytes()).hexdigest() for a in arrays.values()] == CASES[index]['hashes']
+    for name, array in arrays.items():
         base = base_arrays[f'{index}-{name}']
         assert (array.dtype, array.shape) == (base.dtype, base.shape), name
         assert array.tobytes() == base.tobytes(), name
