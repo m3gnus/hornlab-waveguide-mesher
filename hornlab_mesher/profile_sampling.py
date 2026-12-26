@@ -1543,16 +1543,16 @@ def _check_rosse_rectangle(params: Mapping[str, Any], whole: Callable[[], _Impor
     factor = float(params.get("athAxialScale", 1.0))
     shares = [row / (ath_rosse_search_depth(params, float(phi)) * factor) for row, phi in zip(z, grid["angle_list"])]
 
-    def starts_on_one_row(fixed: float) -> bool:
-        # ATH's own tie-break is unknown: it split at 0.0002 from the limit.
-        limits = (fixed - 5.0e-4, fixed + 5.0e-4) if fixed > 0.0 else (fixed,)
+    def starts_on_one_row(fixed: float, margin: float = 2.0e-3) -> bool:
+        # ATH's own tie-break is unknown: it split up to 0.001 from the limit, and never from 0.0015 on.
+        limits = (fixed - margin, fixed + margin) if fixed > 0.0 else (fixed,)
         return len({max(1, int(np.argmax(share >= limit))) for share in shares for limit in limits}) == 1
 
     fixed = ath_morph_fixed_part(params, 0.0)
     if starts_on_one_row(fixed):
         return
     near = (round(fixed + sign * step / 1000.0, 3) for step in range(1, 1000) for sign in (1, -1))
-    other = next((value for value in near if 0.0 < value <= ATH_MAX_MORPH_FIXED_PART and starts_on_one_row(value)), 0.0)
+    other = next((value for value in near if 0.0 < value <= ATH_MAX_MORPH_FIXED_PART and starts_on_one_row(value, 4.0e-3)), 0.0)
     raise with_remedy(_rosse_rectangle_refusal(
         "Its depth changes around the mouth, and the start of the morph falls between two mesh rows, "
         "where a match with ATH has not been shown.",

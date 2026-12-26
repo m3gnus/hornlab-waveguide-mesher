@@ -481,3 +481,15 @@ def test_every_setting_is_named_once_with_the_value_that_opens(text: str, settin
         assert name in said
     assert f"Make all {len(settings)} changes" in refused.value.next_step
     assert np.isfinite(_wall(parse_text_config(_with_named_values(text, refused.value)))).all()
+
+
+def test_a_morph_start_within_a_thousandth_of_a_row_is_refused() -> None:
+    # The row stands at 0.611283 of the depth. ATH's walls started on two rows at 0.610283 and 0.612283, on one at 0.609283.
+    text = ("R-OSSE = {\n  R = 171.3 + 0.86*cos(2*p)\n  r0 = 18.7\n  a0 = 10.6\n  a = 45\n  k = 1.24\n  r = 0.6\n  b = 0.16\n"
+            "  m = 0.84\n  q = 4.25\n}\nMorph.TargetShape = 1\nMorph.CornerRadius = 100\nMorph.Rate = 4\nMesh.AngularSegments = 64\n"
+            "Mesh.LengthSegments = 33\nMesh.CornerSegments = 4\nMorph.FixedPart = ")
+    for fixed in (0.610283, 0.612283):
+        with pytest.raises(ConfigError, match="falls between two mesh rows"):
+            parse_text_config(text + f"{fixed}\n")
+    for fixed in (0.607283, 0.615283):
+        parse_text_config(text + f"{fixed}\n")
