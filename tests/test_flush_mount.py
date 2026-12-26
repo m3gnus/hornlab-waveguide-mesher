@@ -108,6 +108,7 @@ def test_flush_bounds_include_the_fitted_mouth_rim():
 def test_flush_rear_cap_shares_all_side_curves(tmp_path, monkeypatch, quadrants, preserve):
     gmsh = pytest.importorskip("gmsh")
     from hornlab_mesher.builders import enclosure as enclosure_builder
+    from hornlab_mesher.builders._occ import extreme_boundary_loop_curves
     from hornlab_mesher.config_builder import build_from_config
 
     original = enclosure_builder._build_flush_enclosure
@@ -116,9 +117,7 @@ def test_flush_rear_cap_shares_all_side_curves(tmp_path, monkeypatch, quadrants,
         built = original(curves, bounds)
         gmsh.model.occ.synchronize()
         sides = [(2, tag) for tag in built["sides"]]
-        rear_curves = set(enclosure_builder._boundary_curves_at_z_extreme(
-            sides, want_min_z=True,
-        ))
+        rear_curves = set(extreme_boundary_loop_curves(sides, use_min=True))
         cap_curves = {abs(tag) for dim, tag in gmsh.model.getBoundary(
             [(2, tag) for tag in built["back"]], combined=False, oriented=False,
         ) if dim == 1}

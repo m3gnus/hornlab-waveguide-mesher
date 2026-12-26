@@ -993,40 +993,6 @@ def _add_ruled_section(loop_a: int, loop_b: int) -> list[tuple[int, int]]:
     )
 
 
-def _boundary_curves_at_z_extreme(
-    dimtags: list[tuple[int, int]], *, want_min_z: bool
-) -> list[int]:
-    """Return exterior boundary curves at the min or max z extreme of ``dimtags``.
-
-    Requires a prior ``occ.synchronize()``. Internal seam edges (shared by two
-    surfaces) are excluded via ``combined=True``.
-    """
-
-    gmsh = require_gmsh()
-    boundary = gmsh.model.getBoundary(dimtags, oriented=False, combined=True)
-    curve_tags = [int(abs(tag)) for dim, tag in boundary if int(dim) == 1]
-    if not curve_tags:
-        return []
-
-    z_mid_map: dict[int, float] = {}
-    z_extreme = float("inf") if want_min_z else float("-inf")
-    for ctag in curve_tags:
-        _, _, z0, _, _, z1 = gmsh.model.getBoundingBox(1, ctag)
-        z_mid = 0.5 * (float(z0) + float(z1))
-        z_mid_map[ctag] = z_mid
-        if want_min_z:
-            z_extreme = min(z_extreme, z_mid)
-        else:
-            z_extreme = max(z_extreme, z_mid)
-    if not math.isfinite(z_extreme):
-        return []
-
-    z_mids = list(z_mid_map.values())
-    z_span = max(abs(max(z_mids) - min(z_mids)), 1e-6)
-    eps = 0.01 * z_span
-    return [ctag for ctag in curve_tags if abs(z_mid_map[ctag] - z_extreme) <= eps]
-
-
 def _classify_enclosure_surfaces(
     dimtags: list[tuple[int, int]], *, z_front: float, z_back: float
 ) -> dict[str, list[int]]:
@@ -1392,13 +1358,15 @@ def _build_flush_enclosure(
     }
 
 
-def _flush_mouth_curves(
+def _terminal_mouth_curves(
     inner_dimtags: list[tuple[int, int]], inner_points: NDArray[np.float64],
 ) -> list[int]:
     """Find the actual terminal mouth edges, including preserved-grid edges.
 
     A rollback wall can extend forward of its mouth along the symmetry cuts,
-    and a mouth can be nonplanar, so the highest boundary is not the owner.
+    and a mouth can be nonplanar, so the highest boundary is not the owner:
+    where the horn's depth varies around the mouth, it holds only some of the
+    mouth's curves, and a front baffle built on those is not closed.
     """
     gmsh = require_gmsh()
     boundary = gmsh.model.getBoundary(inner_dimtags, combined=True, oriented=False)
@@ -1554,18 +1522,14 @@ def _build_enclosure_box(
     front_mesh_size = float(enclosure.front_mesh_size_mm or 0.0)
     back_mesh_size = float(enclosure.back_mesh_size_mm or 0.0)
 
-    mouth_curves = (
-        _flush_mouth_curves(inner_dimtags, inner_points)
-        if bounds.get("flush_mount")
-        else _boundary_curves_at_z_extreme(inner_dimtags, want_min_z=False)
-    )
+    mouth_curves = _terminal_mouth_curves(inner_dimtags, inner_points)
     if not mouth_curves:
         raise RuntimeError("could not resolve inner-wall mouth boundary curves")
     if bounds.get("flush_mount"):
         return _build_flush_enclosure(mouth_curves, bounds)
     _reject_front_baffle_wall_intersections(inner_points, closed=closed)
     # The wall authored these, so record them here -- the model is synchronized
-    # (``_boundary_curves_at_z_extreme`` requires it) and this is the last point
+    # (``_terminal_mouth_curves`` requires it) and this is the last point
     # at which that is true for free.
     _seed_curve_endpoints(mouth_curves)
     if not closed:
