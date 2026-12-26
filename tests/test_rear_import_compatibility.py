@@ -133,7 +133,8 @@ def test_native_rear_and_inner_geometry_remain_unchanged(monkeypatch):
 
 def corner_import_config():
     # Public authored corner morph forces the preview's lazy offset wall path.
-    return marked(BASE + '''Morph.TargetShape = 1
+    # A saved design: ATH breaks this mouth with 16 segments, so a new import refuses it.
+    return marked('; Waveguide Generator geometry-interpretation: ath-2026-09a-v4\n' + BASE + '''Morph.TargetShape = 1
 Morph.TargetWidth = 150
 Morph.TargetHeight = 120
 Morph.CornerRadius = 12
