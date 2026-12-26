@@ -21,6 +21,7 @@ EXPRESSIONS = ['0*p', '1/0']
 REVIEW_EXPRESSIONS = ['10000*(cos(p)^2+sin(p)^2-1)', '20*sin(720*p)^2',
                       '20 if abs(p-pi/64)<0.001 else 0']
 KEYS = {**COMPOSITION_PROFILE_KEYS, **COMPOSITION_GUIDE_KEYS}
+SAVED = '; Waveguide Generator geometry-interpretation: ath-2026-09a-v4\n'
 
 
 def text_config(family, key, value):
@@ -39,7 +40,8 @@ def test_active_composition_expressions_refuse_from_native_text_and_evaluators(f
               'gcurve': {k: v for k, v in p.items() if k in COMPOSITION_GUIDE_KEYS}}
     scalar, vector = (calculate_osse, calculate_osse_curve) if family == 'OSSE' else (calculate_rosse, calculate_rosse_curve)
     errors = []
-    for call in [lambda: parse_text_config(text_config(family, key, expression)),
+    # ATH takes the leading number of most of these from a new file, which leaves nothing to refuse.
+    for call in [lambda: parse_text_config(SAVED + text_config(family, key, expression)),
                  lambda: build_geometry_params(config),
                  lambda: scalar(.25, math.pi/1440, p),
                  lambda: vector(np.array([.25, .5]), math.pi/1440, p)]:
@@ -47,6 +49,13 @@ def test_active_composition_expressions_refuse_from_native_text_and_evaluators(f
             call()
         errors.append(str(error.value))
     assert len(set(errors)) == 1
+
+
+@pytest.mark.parametrize('family', ['OSSE', 'R-OSSE'])
+def test_a_new_file_stretches_with_the_leading_number_ath_reads(family):
+    read, plain = (resolve_geometry(parse_text_config(text_config(family, 'throatExtLength', value))).geometry
+                   for value in ('12*p', '12'))
+    np.testing.assert_array_equal(read.inner_points, plain.inner_points)
 
 
 @pytest.mark.parametrize('key,value', [
