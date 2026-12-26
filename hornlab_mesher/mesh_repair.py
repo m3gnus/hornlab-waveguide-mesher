@@ -29,7 +29,7 @@ from .mesh_validation import (
 from .normals import open_shell_bore_alignment
 from .step_mapping import RIGID_TAG, StepFaceGroup
 from .step_prepare import millimetres_to_step_units
-from .symmetry import snap_symmetry_plane_vertices
+from .symmetry import SYMMETRY_AXIS_FOR_PLANE, snap_symmetry_plane_vertices
 
 
 def _mesh_triangle_data(mesh: meshio.Mesh) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -612,9 +612,6 @@ def postprocess_mesh(
         tol_mm=millimetres_to_step_units(WELD_TOLERANCE_MM, unit_scale_to_m),
     )
     welded_vertices = max(0, distinct_before - (int(len(np.unique(triangles))) if len(triangles) else 0))
-    triangles, tags, degenerate_removed = _remove_degenerate_triangles_closed(
-        points, triangles, tags, min_quality=DEGENERATE_MIN_QUALITY
-    )
 
     symmetry_tolerance = (
         symmetry_snap_tolerance
@@ -628,6 +625,11 @@ def postprocess_mesh(
             "symmetry_planes must be a tuple of plane names such as ('x0', 'y0'); "
             f"{symmetry_planes!r} is not supported (detect_symmetry_planes reports rims)"
         )
+    axes = [SYMMETRY_AXIS_FOR_PLANE[plane] for plane in symmetry_planes]
+    triangles, tags, degenerate_removed = _remove_degenerate_triangles_closed(
+        points, triangles, tags, min_quality=DEGENERATE_MIN_QUALITY,
+        on_plane=np.abs(points[:, axes]) <= symmetry_tolerance if axes else None,
+    )
     repaired_triangles, repair_stats = _repair_triangle_winding(
         points,
         triangles,

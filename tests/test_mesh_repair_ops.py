@@ -351,3 +351,30 @@ def test_an_imported_closed_mesh_stays_closed_without_its_needle():
         mesh, [], symmetry_planes=(), tolerance=5.0e-3)
     assert topology["free_edges"] == topology["nonmanifold_edges"] == 0
     assert len(repaired.cells_dict["triangle"]) == len(triangles)
+
+
+def test_unrelated_border_trims_do_not_hide_a_repairable_hole():
+    points, triangles, tags = _closed_box_with_a_needle()
+    for offset in (20., 40., 60.):
+        triangles = np.vstack((triangles, len(points) + np.array([[0, 1, 2], [0, 2, 3]])))
+        tags = np.append(tags, [1, 1])
+        patch = np.array([[0., 0., 0.], [2., 0., 0.], [1., .0001, 0.], [0., 2., 0.]])
+        points = np.vstack((points, patch + [offset, 0., 0.]))
+    kept, _, _ = _closed_removal(points, triangles, tags)
+    assert len(kept) == len(triangles) - 3
+    assert mesh_repair._edge_direction_stats(kept[:6])["free_edges"] == 0
+
+
+@pytest.mark.parametrize("order", [[0, 1, 2, 3], [2, 1, 0, 3]])
+def test_imported_quarter_corner_stays_on_both_planes(order):
+    # Both short-edge endpoints are on y=0, but only the corner is on x=0.
+    # Dropping the needle instead of merging it opens a 0.006 mm slit.
+    points = np.array([[0., 0., 0.], [0., 100., 0.], [.006, 0., 0.], [100., 0., 0.]])
+    triangles = np.asarray(order)[[[0, 2, 1], [2, 3, 1]]]
+    mesh = meshio.Mesh(points[order], [("triangle", triangles)],
+                       cell_data={"gmsh:physical": [np.ones(2, dtype=np.int32)]})
+    repaired, repair, topology = mesh_repair.postprocess_mesh(
+        mesh, [], symmetry_planes=("x0", "y0"), tolerance=5.e-3)
+    assert repair["degenerate_triangles_removed"] == 1
+    assert topology["unexpected_free_edges"] == 1  # only the outer diagonal
+    assert np.any((repaired.points == 0.).all(axis=1))

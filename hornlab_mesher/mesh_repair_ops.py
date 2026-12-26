@@ -151,6 +151,7 @@ def _collapse_needles(
     *,
     min_quality: float,
     rows_of: dict[int, set[int]] | None = None,
+    on_plane: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Merge the two ends of the shortest edge of each needle no flip repaired.
 
@@ -183,6 +184,10 @@ def _collapse_needles(
         ]
 
     def may_merge(gone, kept, allowed):
+        # A corner belongs to both cuts. Keep every plane it lies on,
+        # even if the offset passes the straight-line tolerance below.
+        if on_plane is not None and np.any(on_plane[gone] & ~on_plane[kept]):
+            return False
         on_line = line_neighbours(gone)
         if on_line is None:
             return False
@@ -283,8 +288,8 @@ def _opened_edges(
     *,
     min_quality: float,
     on_plane: np.ndarray | None,
-) -> set[tuple[int, int]]:
-    """Edges the plain removal leaves open inside the surface.
+) -> tuple[set[tuple[int, int]], set[tuple[int, int]]]:
+    """Return new holes and the allowed border, including harmless trims.
 
     Removing needles that reach an open border only trims that border, by less
     than their thickness, so it opens nothing. The exception is a needle whose
@@ -294,7 +299,7 @@ def _opened_edges(
     free = _edge_keys(triangles, uses="free")
     opened = _edge_keys(kept, uses="free") - free
     if not opened or not free:
-        return opened
+        return opened, free
     _, kept_rows, _ = _remove_degenerate_triangles(
         points, triangles, np.arange(len(triangles)), min_quality=min_quality
     )
@@ -306,15 +311,19 @@ def _opened_edges(
     ]
     trimmed: set[tuple[int, int]] = set()
     reached = set(free)
-    if on_plane is not None:
-        for row, sides in zip(needles, edges):
-            if not on_plane[row].all():
-                reached -= {(a, b) for a, b in sides if on_plane[a] and on_plane[b]}
-    remaining = edges
+    remaining = []
+    for row, sides in zip(needles, edges):
+        if on_plane is not None:
+            common = on_plane[row].all(axis=0)
+            if any(np.any(on_plane[a] & on_plane[b] & ~common) for a, b in sides & free):
+                # Even the other free edge of a corner needle must not
+                # allow the border to leave the first edge's plane.
+                continue
+        remaining.append(sides)
     while True:
         touching = [sides for sides in remaining if sides & reached]
         if not touching:
-            return opened - trimmed
+            return opened - trimmed, free | (opened & trimmed)
         remaining = [sides for sides in remaining if not sides & reached]
         for sides in touching:
             trimmed |= sides
@@ -334,20 +343,19 @@ def _remove_degenerate_triangles_closed(
     The plain removal stands whenever it opens no new edge, so meshes it
     already handled are returned unchanged. Otherwise each needle is flipped
     into its neighbour, and where a flip cannot close the surface its short
-    edge is merged. ``on_plane`` marks the vertices on a symmetry plane, whose
-    border must stay on that plane.
+    edge is merged. ``on_plane`` has one row per vertex and one column per
+    symmetry plane, so a cut border stays on its own plane.
     """
     kept, kept_tags, removed = _remove_degenerate_triangles(
         points, triangles, tags, min_quality=min_quality
     )
     if not removed:
         return kept, kept_tags, removed
-    opened = _opened_edges(
+    opened, free = _opened_edges(
         points, triangles, kept, min_quality=min_quality, on_plane=on_plane
     )
     if not opened:
         return kept, kept_tags, removed
-    free = _edge_keys(triangles, uses="free")
     shared = _edge_keys(triangles, uses="shared")
     flipped, flipped_tags, rows_of = _flip_needles(
         points, triangles, tags, min_quality=min_quality
@@ -358,7 +366,8 @@ def _remove_degenerate_triangles_closed(
     still_open = len(_edge_keys(closed, uses="free") - free)
     if still_open:
         merged, merged_tags, moved_to = _collapse_needles(
-            points, flipped, flipped_tags, min_quality=min_quality, rows_of=rows_of
+            points, flipped, flipped_tags, min_quality=min_quality, rows_of=rows_of,
+            on_plane=on_plane,
         )
         # A merge can bring a neighbour within reach of a flip.
         del rows_of
