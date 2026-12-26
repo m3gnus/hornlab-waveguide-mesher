@@ -7,7 +7,8 @@ from typing import Any, Callable, Literal, Mapping, NamedTuple
 
 import numpy as np
 
-from .profile_common import _is_true, _osse_radius, _parse_number_list, eval_param, _normalise_formula
+from .profile_common import (_is_true, _osse_radius, _osse_radius_by_coverage, _parse_number_list, eval_param,
+                             _normalise_formula)
 from .text_import import (
     uses_current_ath_axial_sampling, uses_text_import_geometry, uses_v2_text_import_geometry,
     uses_v5_text_import_geometry,
@@ -238,10 +239,17 @@ def _invert_osse_coverage_angle(
     r0_main: float,
     at_mouth: bool = True,
 ) -> CoverageInversion:
+    try:
+        radius_of = _osse_radius_by_coverage(z_main, p, params, r0=r0_main, a0_deg=a0_deg)
+    except (ValueError, OverflowError, ZeroDivisionError):
+        def radius_of(a_deg: float) -> float:
+            return math.nan
+
     def radius_at(a_deg: float) -> float:
-        return _osse_radius_or_nan(
-            a_deg, z_main, p, params, a0_deg=a0_deg, r0_main=r0_main
-        )
+        try:
+            return radius_of(a_deg)
+        except (ValueError, OverflowError, ZeroDivisionError):
+            return math.nan  # as _osse_radius_or_nan
 
     def bisect(low: float, high: float) -> float:
         for _ in range(halvings):

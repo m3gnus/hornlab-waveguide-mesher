@@ -1063,7 +1063,15 @@ def _raw_radial_grid(
                       and not _is_static_number(params.get("rot")))
     ath_turn = math.tau if (uses_v5_text_import_geometry(params)
                             and _normalise_quadrants(params.get("quadrants", "1234")) == "14") else 0.0
+    # A horn that is the same all around has one meridian; it is worked out once.
+    same_all_around = (formula in {"OSSE", "R-OSSE"} and radial_steps is None and circular_section
+                       and not _varies_around_the_axis(params))
     for i, phi in enumerate(evaluation_angles):
+        if same_all_around and i:
+            raw_radials[i] = curve_radius * _superellipse_scale(
+                float(phi) + (ath_turn if phi < 0.0 else 0.0), exponent, aspect_ratio)
+            z_values[i] = curve_z
+            continue
         # ATH samples 0 to 2*pi, so a formula never sees a negative azimuth.
         phi_value = float(phi) + (ath_turn if phi < 0.0 else 0.0)
         if rotation_moves:

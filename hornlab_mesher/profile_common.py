@@ -337,28 +337,48 @@ def _osse_undefined_message(z: float, p: float, a_deg: float, a0_deg: float) -> 
     )
 
 
-def _osse_radius(z: float, p: float, params: Mapping[str, Any], *, r0: float, a_deg: float, a0_deg: float) -> float:
+def _osse_radius_by_coverage(
+    z: float, p: float, params: Mapping[str, Any], *, r0: float, a0_deg: float
+) -> Callable[[float], float]:
+    """The OSSE radius at one station as a function of the coverage angle alone.
+
+    The search for a guiding curve's angle asks for dozens of angles at one
+    station. Everything else is worked out once, in the same order of
+    operations, so every radius keeps its last bit.
+    """
+
     L = eval_param(params.get("L"), p, 120.0)
     k = eval_param(params.get("k"), p, _DEFAULTS["k"])
     n = eval_param(params.get("n"), p, _DEFAULTS["n"])
     q = eval_param(params.get("q"), p, _DEFAULTS["q"])
     s = eval_param(params.get("s"), p, 0.0)
-    a = math.radians(a_deg)
-    a0 = math.radians(a0_deg)
+    without_coverage = (k * r0) ** 2 + 2 * k * r0 * z * math.tan(math.radians(a0_deg))
+    z_squared = z**2
+    terminated = not (z <= 0 or n <= 0 or q <= 0 or L <= 0)
+    term: float | None = None
 
-    radicand = (k * r0) ** 2 + 2 * k * r0 * z * math.tan(a0) + (z**2) * (math.tan(a) ** 2)
-    if radicand < 0.0:
-        raise control_refusal(_osse_undefined_message(z, p, a_deg, a0_deg), "Throat angle", "Increase Throat angle or shorten Horn length so the profile stays real through its full length.", message="The OSSE profile cannot form a real radius with this throat angle and length.")
-    base = math.sqrt(radicand)
-    base += r0 * (1 - k)
-    if z <= 0 or n <= 0 or q <= 0 or L <= 0:
-        return base
-    z_norm = q * z / L
-    if z_norm > 1.0:
-        term = s * L / q
-    else:
-        term = (s * L / q) * (1 - (1 - z_norm**n) ** (1 / n))
-    return base + term
+    def radius(a_deg: float) -> float:
+        nonlocal term
+        radicand = without_coverage + z_squared * (math.tan(math.radians(a_deg)) ** 2)
+        if radicand < 0.0:
+            raise control_refusal(_osse_undefined_message(z, p, a_deg, a0_deg), "Throat angle", "Increase Throat angle or shorten Horn length so the profile stays real through its full length.", message="The OSSE profile cannot form a real radius with this throat angle and length.")
+        base = math.sqrt(radicand)
+        base += r0 * (1 - k)
+        if not terminated:
+            return base
+        if term is None:
+            z_norm = q * z / L
+            if z_norm > 1.0:
+                term = s * L / q
+            else:
+                term = (s * L / q) * (1 - (1 - z_norm**n) ** (1 / n))
+        return base + term
+
+    return radius
+
+
+def _osse_radius(z: float, p: float, params: Mapping[str, Any], *, r0: float, a_deg: float, a0_deg: float) -> float:
+    return _osse_radius_by_coverage(z, p, params, r0=r0, a0_deg=a0_deg)(a_deg)
 
 
 def _osse_radius_curve(
