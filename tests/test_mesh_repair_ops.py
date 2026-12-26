@@ -1,6 +1,7 @@
 """Compatibility of the generated and imported mesh repair callers."""
 
 import numpy as np
+import pytest
 
 from hornlab_mesher import mesh_repair, mesh_repair_ops, mesher, normals
 
@@ -146,10 +147,12 @@ def test_closed_removal_does_not_fold_the_neighbour():
     # Built with the needle first; every edge is shared by two triangles.
     assert mesh_repair._edge_direction_stats(triangles)["free_edges"] == 0
     kept, _, stats = _closed_removal(points, triangles, np.ones(6, dtype=np.int32))
-    plain = normals.remove_degenerate_triangles(
-        points, triangles, np.ones(6, dtype=np.int32), min_quality=1e-4)[0]
-    assert kept.tolist() == plain.tolist()
-    assert stats["free_edges"] == 3  # the closed-shell check still refuses it
+    # A flip would fold it, so the needle's short edge 0-3 is merged instead.
+    assert stats["free_edges"] == stats["inconsistent_edges"] == 0
+    assert 3 not in kept
+    row = kept[(kept[:, None, :] == np.asarray([0, 1, 2])[None, :, None]).any(axis=2).all(axis=1)][0]
+    p = points[row]
+    assert np.cross(p[1] - p[0], p[2] - p[0])[2] > 0.0
 
 
 def test_generated_closed_meshes_use_the_closed_removal(monkeypatch, tmp_path):
@@ -180,8 +183,160 @@ def test_closed_removal_does_not_flip_into_an_inverted_needle():
     ], dtype=np.int64)
     assert mesh_repair._edge_direction_stats(triangles)["free_edges"] == 0
     kept, _, stats = _closed_removal(points, triangles, np.ones(10, dtype=np.int32))
-    assert stats["free_edges"] > 0  # refused by the closed-shell check, as before
+    # Both needles go by merging their short edges.
+    assert stats["free_edges"] == stats["inconsistent_edges"] == 0
     corners = points[kept]
     top = (corners[:, :, 2] == 0.0).all(axis=1)
     normal_z = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])[:, 2]
     assert (normal_z[top] > 0.0).all()
+
+
+def _sphere(n_lat=8, n_lon=16, *, half=False):
+    """A sphere of radius 50 with two tags; ``half`` keeps x >= 0, open on x = 0."""
+    columns = n_lon // 2 + 1 if half else n_lon
+    lon = -np.pi / 2 + 2 * np.pi * np.arange(columns) / n_lon
+    points = [[0.0, 0.0, 50.0], [0.0, 0.0, -50.0]]
+    for i in range(1, n_lat):
+        lat = np.pi * i / n_lat
+        points += [[50 * np.sin(lat) * np.cos(a), 50 * np.sin(lat) * np.sin(a), 50 * np.cos(lat)]
+                   for a in lon]
+    points = np.asarray(points)
+    if half:
+        points[np.abs(points[:, 0]) < 1e-9, 0] = 0.0
+    triangles, tags = [], []
+    for j in range(columns - 1 if half else columns):
+        k = (j + 1) % columns
+        ring = lambda i, c: 2 + (i - 1) * columns + c  # noqa: E731
+        triangles.append([0, ring(1, j), ring(1, k)])
+        tags.append(1)
+        for i in range(1, n_lat - 1):
+            triangles += [[ring(i, j), ring(i + 1, j), ring(i + 1, k)],
+                          [ring(i, j), ring(i + 1, k), ring(i, k)]]
+            tags += [1 if i < n_lat // 2 else 2] * 2
+        triangles.append([1, ring(n_lat - 1, k), ring(n_lat - 1, j)])
+        tags.append(2)
+    return points, np.asarray(triangles, dtype=np.int64), np.asarray(tags, dtype=np.int32)
+
+
+def _with_needles(points, triangles, tags, rng, count, *, border=False):
+    """Split triangles beside an edge at a point just off it, and fill in the needle.
+
+    The point lies anywhere along the edge, most often close to one end, so
+    some needles need a flip and others a merge.
+    """
+    points, triangles, tags = points.tolist(), triangles.tolist(), tags.tolist()
+    directed = {(row[k], row[(k + 1) % 3]) for row in triangles for k in range(3)}
+    touched: set[int] = set()
+    added = 0
+    for index in rng.permutation(len(triangles)).tolist():
+        row = triangles[index]
+        for k in range(3):
+            a, b, x = row[k], row[(k + 1) % 3], row[(k + 2) % 3]
+            if ((b, a) in directed) == border or touched & {a, b, x}:
+                continue
+            pa, pb, px = (np.asarray(points[v]) for v in (a, b, x))
+            length = np.linalg.norm(pb - pa)
+            along = rng.choice([rng.uniform(0.2, 0.8), 1.2e-4, 1.0 - 1.2e-4])
+            foot = pa + along * (pb - pa)
+            inward = (px - pa) - ((px - pa) @ (pb - pa)) / length**2 * (pb - pa)
+            c = foot + inward / np.linalg.norm(inward) * length * rng.uniform(1e-6, 1e-4)
+            points.append(c.tolist())
+            new = len(points) - 1
+            triangles[index] = [a, new, x]
+            triangles += [[new, b, x], [a, b, new]]
+            tags += [tags[index], tags[index]]
+            touched |= {a, b, x}
+            added += 1
+            break
+        if added == count:
+            break
+    assert added
+    return np.asarray(points), np.asarray(triangles, dtype=np.int64), np.asarray(tags, dtype=np.int32)
+
+
+def _tag_areas(points, triangles, tags):
+    p = points[triangles]
+    area = np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1) / 2
+    return np.asarray([area[tags == tag].sum() for tag in (1, 2)])
+
+
+def _needles(points, triangles, tags):
+    return mesh_repair_ops._remove_degenerate_triangles(
+        points, triangles, tags, min_quality=1e-4)[2]
+
+
+@pytest.mark.parametrize("half", [False, True], ids=["closed", "half"])
+@pytest.mark.parametrize("seed", range(12))
+def test_closed_removal_keeps_random_surfaces_closed(seed, half):
+    rng = np.random.default_rng(seed)
+    clean = _sphere(half=half)
+    points, triangles, tags = _with_needles(*clean, rng, count=int(rng.integers(1, 9)))
+    order = rng.permutation(len(triangles))
+    triangles, tags = triangles[order], tags[order]
+    before = mesh_repair._edge_direction_stats(triangles)
+    plain = normals.remove_degenerate_triangles(points, triangles, tags, min_quality=1e-4)[0]
+    assert mesh_repair._edge_direction_stats(plain)["free_edges"] > before["free_edges"]
+
+    on_plane = points[:, 0] == 0.0 if half else None
+    kept, kept_tags, _ = mesh_repair_ops._remove_degenerate_triangles_closed(
+        points, triangles, tags, min_quality=1e-4, on_plane=on_plane)
+    after = mesh_repair._edge_direction_stats(kept)
+    assert after["nonmanifold_edges"] == after["inconsistent_edges"] == 0
+    assert after["free_edges"] == before["free_edges"]
+    assert not _needles(points, kept, kept_tags)
+    assert np.allclose(_tag_areas(points, kept, kept_tags), _tag_areas(*clean), rtol=2e-4)
+    assert mesh_repair._signed_volume(points, kept) == pytest.approx(
+        mesh_repair._signed_volume(*clean[:2]), rel=2e-4)
+    if half:
+        table = mesh_repair_ops.build_edge_table(kept)
+        rim = np.concatenate((table.lo[table.count == 1], table.hi[table.count == 1]))
+        assert (points[rim, 0] == 0.0).all()
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_a_needle_on_the_symmetry_border_leaves_the_border_on_the_plane(seed):
+    points, triangles, tags = _with_needles(
+        *_sphere(half=True), np.random.default_rng(seed), count=1, border=True)
+    ends = (triangles[-1][0], triangles[-1][1])
+    # Only a needle beside one of the border's corners can be merged into it.
+    near = min(np.linalg.norm(points[-1] - points[v]) for v in ends) < 0.1
+    kept, kept_tags, _ = mesh_repair_ops._remove_degenerate_triangles_closed(
+        points, triangles, tags, min_quality=1e-4, on_plane=points[:, 0] == 0.0)
+    table = mesh_repair_ops.build_edge_table(kept)
+    rim = np.concatenate((table.lo[table.count == 1], table.hi[table.count == 1]))
+    assert (points[rim, 0] == 0.0).all() or not near
+    # Without a plane the trimmed border of the plain removal stands.
+    plain = normals.remove_degenerate_triangles(points, triangles, tags, min_quality=1e-4)
+    trimmed = mesh_repair_ops._remove_degenerate_triangles_closed(
+        points, triangles, tags, min_quality=1e-4)
+    assert trimmed[0].tolist() == plain[0].tolist()
+
+
+@pytest.mark.parametrize("half", [False, True], ids=["closed", "half"])
+def test_a_surface_without_needles_comes_back_byte_for_byte(half):
+    points, triangles, tags = _sphere(half=half)
+    kept, kept_tags, removed = mesh_repair_ops._remove_degenerate_triangles_closed(
+        points, triangles, tags, min_quality=1e-4, on_plane=points[:, 0] == 0.0)
+    assert removed == 0
+    assert kept.tobytes() == triangles.tobytes() and kept.dtype == triangles.dtype
+    assert kept_tags.tobytes() == tags.tobytes() and kept_tags.dtype == tags.dtype
+
+
+def test_a_merge_leaves_a_corner_of_a_tag_line_in_place():
+    # Point 0 sits on the tag line 5-0-1 between tags 1 and 2; 4 is just beside it.
+    points = np.asarray([
+        [0., 0., 0.], [100., 0., 0.], [40., 80., 0.], [40., -80., 0.], [.012, 1.0e-3, 0.],
+        [-100., 0., 0.],
+    ])
+    triangles = np.asarray([[4, 1, 2], [0, 1, 4], [0, 4, 2], [0, 3, 1], [0, 2, 5], [0, 5, 3]],
+                           dtype=np.int64)
+    tags = np.asarray([1, 1, 1, 2, 1, 2], dtype=np.int32)
+    for bend, numbering in ((0.0, [0, 1, 2, 3, 4, 5]), (50.0, [4, 1, 2, 3, 0, 5])):
+        where = points.copy()
+        where[5, 1] = bend  # a straight line, then a corner at point 0
+        order = np.argsort(numbering)
+        merged, _, moved_to = mesh_repair_ops._collapse_needles(
+            where[order], np.asarray(numbering)[triangles], tags, min_quality=1e-4)
+        beside, corner = numbering[4], numbering[0]
+        assert moved_to[beside] == corner and moved_to[corner] == corner
+        assert len(merged) == 4 and beside not in merged

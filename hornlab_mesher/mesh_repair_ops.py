@@ -122,10 +122,177 @@ def _flip_needles(
             return triangles, tags
 
 
+def _collapse_needles(
+    points: np.ndarray,
+    triangles: np.ndarray,
+    tags: np.ndarray,
+    *,
+    min_quality: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Merge the two ends of the shortest edge of each needle no flip repaired.
+
+    The needle and the triangle across that edge disappear and their other
+    neighbours close up. A vertex moves only when the surface it leaves stays
+    within the needle's own allowed thickness and no triangle turns over. A
+    vertex on an open border (a symmetry plane) or between two tags moves only
+    along that line, and only where the line runs straight on. Also returns the
+    vertex each vertex now stands for.
+    """
+    triangles, tags = triangles.copy(), tags.copy()
+    moved_to = np.arange(len(points))
+    alive = np.ones(len(triangles), dtype=bool)
+    rows_of: dict[int, set[int]] = {}
+    for index, row in enumerate(triangles.tolist()):
+        for vertex in row:
+            rows_of.setdefault(vertex, set()).add(index)
+
+    def line_neighbours(vertex):
+        """Vertices joined to this one by a border or tag line, or None if unsafe."""
+        around: dict[int, list[int]] = {}
+        for index in rows_of[vertex]:
+            for other in triangles[index].tolist():
+                if other != vertex:
+                    around.setdefault(other, []).append(index)
+        if any(len(uses) > 2 for uses in around.values()):
+            return None
+        return [
+            other for other, uses in around.items()
+            if len(uses) == 1 or np.any(tags[uses[0]] != tags[uses[1]])
+        ]
+
+    def may_merge(gone, kept, allowed):
+        on_line = line_neighbours(gone)
+        if on_line is None:
+            return False
+        if on_line:
+            if len(on_line) != 2 or kept not in on_line:
+                return False
+            onward = on_line[0] if on_line[1] == kept else on_line[1]
+            along = points[onward] - points[kept]
+            offset = points[gone] - points[kept]
+            length_sq = float(along @ along)
+            position = float(offset @ along)
+            if not 0.0 <= position <= length_sq or length_sq == 0.0:
+                return False
+            if np.linalg.norm(offset - along * (position / length_sq)) > allowed:
+                return False
+        shared = rows_of[gone] & rows_of[kept]
+        # Any other common neighbour would leave two sheets sharing one edge.
+        opposite = {v for i in shared for v in triangles[i].tolist()} - {gone, kept}
+        common = (
+            {v for i in rows_of[gone] for v in triangles[i].tolist()}
+            & {v for i in rows_of[kept] for v in triangles[i].tolist()}
+        ) - {gone, kept}
+        if len(opposite) != len(shared) or common != opposite:
+            return False
+        for index in rows_of[gone] - shared:
+            before = points[triangles[index]]
+            after = points[np.where(triangles[index] == gone, kept, triangles[index])]
+            if _is_needle(before, min_quality):
+                # Its normal says nothing, so it must not become a real triangle.
+                if not _is_needle(after, min_quality):
+                    return False
+                continue
+            normal = np.cross(before[1] - before[0], before[2] - before[0])
+            turned = np.cross(after[1] - after[0], after[2] - after[0])
+            if _is_needle(after, min_quality) or normal @ turned <= 0.0:
+                return False
+            height = abs((points[kept] - before[0]) @ normal) / np.linalg.norm(normal)
+            if height > allowed:
+                return False
+        return True
+
+    _, kept_rows, _ = _remove_degenerate_triangles(
+        points, triangles, np.arange(len(triangles)), min_quality=min_quality
+    )
+    pending = np.setdiff1d(np.arange(len(triangles)), kept_rows).tolist()
+    progress = True
+    while progress:
+        progress = False
+        for needle in pending:
+            if not alive[needle]:
+                continue
+            corners = triangles[needle].tolist()
+            edges = sorted(
+                (float(np.linalg.norm(points[a] - points[b])), a, b)
+                for a, b in zip(corners, corners[1:] + corners[:1])
+            )
+            # The needle's thickness at the size limit: its area over half its length.
+            allowed = 2.0 * min_quality * edges[-1][0]
+            _, a, b = edges[0]
+            for gone, kept in ((max(a, b), min(a, b)), (min(a, b), max(a, b))):
+                if not may_merge(gone, kept, allowed):
+                    continue
+                shared = rows_of[gone] & rows_of[kept]
+                for index in shared:
+                    alive[index] = False
+                    for vertex in triangles[index].tolist():
+                        rows_of[vertex].discard(index)
+                for index in rows_of.pop(gone):
+                    triangles[index][triangles[index] == gone] = kept
+                    rows_of[kept].add(index)
+                moved_to[moved_to == gone] = kept
+                progress = True
+                break
+    return triangles[alive], tags[alive], moved_to
+
+
 def _edge_keys(triangles: np.ndarray, *, uses: str) -> set[tuple[int, int]]:
     table = build_edge_table(triangles, drop_degenerate=True)
     mask = table.count == 1 if uses == "free" else table.count > 2
     return set(zip(table.lo[mask].tolist(), table.hi[mask].tolist()))
+
+
+def _moved_edges(
+    edges: set[tuple[int, int]], moved_to: np.ndarray
+) -> set[tuple[int, int]]:
+    ends = ((int(moved_to[a]), int(moved_to[b])) for a, b in edges)
+    return {(min(a, b), max(a, b)) for a, b in ends}
+
+
+def _opened_edges(
+    points: np.ndarray,
+    triangles: np.ndarray,
+    kept: np.ndarray,
+    *,
+    min_quality: float,
+    on_plane: np.ndarray | None,
+) -> set[tuple[int, int]]:
+    """Edges the plain removal leaves open inside the surface.
+
+    Removing needles that reach an open border only trims that border, by less
+    than their thickness, so it opens nothing. The exception is a needle whose
+    border edge lies on a symmetry plane and whose third corner does not
+    (``on_plane`` marks the vertices): without it the border leaves the plane.
+    """
+    free = _edge_keys(triangles, uses="free")
+    opened = _edge_keys(kept, uses="free") - free
+    if not opened or not free:
+        return opened
+    _, kept_rows, _ = _remove_degenerate_triangles(
+        points, triangles, np.arange(len(triangles)), min_quality=min_quality
+    )
+    dropped = np.setdiff1d(np.arange(len(triangles)), kept_rows)
+    needles = [row for row in triangles[dropped].tolist() if len(set(row)) == 3]
+    edges = [
+        {(min(a, b), max(a, b)) for a, b in zip(row, row[1:] + row[:1])}
+        for row in needles
+    ]
+    trimmed: set[tuple[int, int]] = set()
+    reached = set(free)
+    if on_plane is not None:
+        for row, sides in zip(needles, edges):
+            if not on_plane[row].all():
+                reached -= {(a, b) for a, b in sides if on_plane[a] and on_plane[b]}
+    remaining = edges
+    while True:
+        touching = [sides for sides in remaining if sides & reached]
+        if not touching:
+            return opened - trimmed
+        remaining = [sides for sides in remaining if not sides & reached]
+        for sides in touching:
+            trimmed |= sides
+            reached |= sides
 
 
 def _remove_degenerate_triangles_closed(
@@ -134,29 +301,53 @@ def _remove_degenerate_triangles_closed(
     tags: np.ndarray,
     *,
     min_quality: float,
+    on_plane: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, int]:
     """Drop degenerate triangles without opening a surface that was closed.
 
     The plain removal stands whenever it opens no new edge, so meshes it
-    already handled are returned unchanged.
+    already handled are returned unchanged. Otherwise each needle is flipped
+    into its neighbour, and where a flip cannot close the surface its short
+    edge is merged. ``on_plane`` marks the vertices on a symmetry plane, whose
+    border must stay on that plane.
     """
     kept, kept_tags, removed = _remove_degenerate_triangles(
         points, triangles, tags, min_quality=min_quality
     )
     if not removed:
         return kept, kept_tags, removed
-    free = _edge_keys(triangles, uses="free")
-    opened = _edge_keys(kept, uses="free") - free
+    opened = _opened_edges(
+        points, triangles, kept, min_quality=min_quality, on_plane=on_plane
+    )
     if not opened:
         return kept, kept_tags, removed
+    free = _edge_keys(triangles, uses="free")
+    shared = _edge_keys(triangles, uses="shared")
     flipped, flipped_tags = _flip_needles(
         points, triangles, tags, min_quality=min_quality
     )
     closed, closed_tags, closed_removed = _remove_degenerate_triangles(
         points, flipped, flipped_tags, min_quality=min_quality
     )
+    still_open = len(_edge_keys(closed, uses="free") - free)
+    if still_open:
+        merged, merged_tags, moved_to = _collapse_needles(
+            points, flipped, flipped_tags, min_quality=min_quality
+        )
+        # A merge can bring a neighbour within reach of a flip.
+        merged, merged_tags = _flip_needles(
+            points, merged, merged_tags, min_quality=min_quality
+        )
+        merged, merged_tags, merged_removed = _remove_degenerate_triangles(
+            points, merged, merged_tags, min_quality=min_quality
+        )
+        border = _moved_edges(free, moved_to)
+        if len(_edge_keys(merged, uses="free") - border) < still_open:
+            closed, closed_tags = merged, merged_tags
+            closed_removed, free = merged_removed, border
+            shared = _moved_edges(shared, moved_to)
     if len(_edge_keys(closed, uses="free") - free) >= len(opened) or (
-        _edge_keys(closed, uses="shared") - _edge_keys(triangles, uses="shared")
+        _edge_keys(closed, uses="shared") - shared
     ):
         return kept, kept_tags, removed
     return closed, closed_tags, closed_removed
