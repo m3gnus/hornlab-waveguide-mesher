@@ -204,62 +204,83 @@ class _ParamExpressionValidator(ast.NodeVisitor):
 _PARAM_EXPRESSION_VALIDATOR = _ParamExpressionValidator()
 
 
-def _eval_ast(node: ast.AST, p: float) -> Any:
+def _evaluator(node: ast.AST) -> Callable[[float], Any]:
+    """A validated expression as a function of ``p``.
+
+    The tree is walked once here instead of once for every value: a check of a
+    whole turn asks for tens of thousands. The operations and their order are
+    those of the text, so no value changes, and whatever cannot be evaluated is
+    reported when it is asked for.
+    """
     if isinstance(node, ast.Expression):
-        return _eval_ast(node.body, p)
+        return _evaluator(node.body)
     if isinstance(node, ast.Constant):
-        return node.value
+        value = node.value
+        return lambda p: value
     if isinstance(node, ast.Name):
         if node.id == "p":
-            return p
+            return lambda p: p
         if node.id in _EVAL_CONSTANTS:
-            return _EVAL_CONSTANTS[node.id]
-        raise ValueError(f"name {node.id!r} is not a numeric value")
+            constant = _EVAL_CONSTANTS[node.id]
+            return lambda p: constant
+        message = f"name {node.id!r} is not a numeric value"
+
+        def not_a_number(p: float) -> Any:
+            raise ValueError(message)
+        return not_a_number
     if isinstance(node, ast.BinOp):
-        return _BINARY_OPS[type(node.op)](_eval_ast(node.left, p), _eval_ast(node.right, p))
+        operation, left_of, right_of = _BINARY_OPS[type(node.op)], _evaluator(node.left), _evaluator(node.right)
+        return lambda p: operation(left_of(p), right_of(p))
     if isinstance(node, ast.UnaryOp):
-        return _UNARY_OPS[type(node.op)](_eval_ast(node.operand, p))
+        sign, operand = _UNARY_OPS[type(node.op)], _evaluator(node.operand)
+        return lambda p: sign(operand(p))
     if isinstance(node, ast.BoolOp):
-        if isinstance(node.op, ast.And):
-            result = _eval_ast(node.values[0], p)
-            for value in node.values[1:]:
-                if not result:
-                    return result
-                result = _eval_ast(value, p)
+        parts = [_evaluator(value) for value in node.values]
+        stops_at = isinstance(node.op, ast.Or)
+
+        def boolean(p: float) -> Any:
+            for part in parts:
+                result = part(p)
+                if bool(result) is stops_at:
+                    break
             return result
-        result = _eval_ast(node.values[0], p)
-        for value in node.values[1:]:
-            if result:
-                return result
-            result = _eval_ast(value, p)
-        return result
+        return boolean
     if isinstance(node, ast.IfExp):
-        branch = node.body if _eval_ast(node.test, p) else node.orelse
-        return _eval_ast(branch, p)
+        test, body, orelse = _evaluator(node.test), _evaluator(node.body), _evaluator(node.orelse)
+        return lambda p: body(p) if test(p) else orelse(p)
     if isinstance(node, ast.Compare):
-        left = _eval_ast(node.left, p)
-        for op, comparator in zip(node.ops, node.comparators):
-            right = _eval_ast(comparator, p)
-            if not _COMPARE_OPS[type(op)](left, right):
-                return False
-            left = right
-        return True
+        first = _evaluator(node.left)
+        rest = [(_COMPARE_OPS[type(op)], _evaluator(comparator)) for op, comparator in zip(node.ops, node.comparators)]
+
+        def compare(p: float) -> bool:
+            left = first(p)
+            for holds, right_of in rest:
+                right = right_of(p)
+                if not holds(left, right):
+                    return False
+                left = right
+            return True
+        return compare
     if isinstance(node, ast.Call):
         if not isinstance(node.func, ast.Name):
             raise ValueError("only direct whitelisted function calls are allowed")
         function = _EVAL_FUNCTIONS[node.func.id]
-        return function(*(_eval_ast(arg, p) for arg in node.args))
+        arguments = [_evaluator(argument) for argument in node.args]
+        if len(arguments) == 1:
+            argument = arguments[0]
+            return lambda p: function(argument(p))
+        return lambda p: function(*[argument(p) for argument in arguments])
     raise ValueError(f"unsupported expression node {type(node).__name__}")
 
 
 @lru_cache(maxsize=128)
-def _validated_param_expression(expr: str) -> ast.Expression:
-    """Share immutable validated syntax across the existing scalar evaluations."""
+def _validated_param_expression(expr: str) -> Callable[[float], Any]:
+    """Share one validated expression across the existing scalar evaluations."""
     if "__" in expr:
         raise ValueError("dunder names are not allowed")
     tree = ast.parse(expr, mode="eval")
     _PARAM_EXPRESSION_VALIDATOR.visit(tree)
-    return tree
+    return _evaluator(tree)
 
 
 @lru_cache(maxsize=16384)
@@ -270,8 +291,7 @@ def _eval_text_param(text: str, p: float) -> float:
         pass
     expr = text.replace("^", "**")
     try:
-        tree = _validated_param_expression(expr)
-        return float(_eval_ast(tree, p))
+        return float(_validated_param_expression(expr)(p))
     except Exception as exc:
         # Name the reason when it is ours to give (an overflowing power, an
         # unknown name); arithmetic faults keep the plain message.
