@@ -378,3 +378,21 @@ def test_imported_quarter_corner_stays_on_both_planes(order):
     assert repair["degenerate_triangles_removed"] == 1
     assert topology["unexpected_free_edges"] == 1  # only the outer diagonal
     assert np.any((repaired.points == 0.).all(axis=1))
+
+
+@pytest.mark.parametrize("tip", [[0., 0., .009], [.006, .006, .003]], ids=["merge", "flip"])
+def test_a_thin_tetrahedron_cannot_close_as_two_coincident_faces(tip):
+    points = np.array([[0., 0., 0.], tip, [100., 0., 0.], [0., 100., 0.]])
+    triangles = np.array([[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]])
+    tags = np.ones(4, dtype=np.int32)
+    plain, plain_tags, removed = mesh_repair_ops._remove_degenerate_triangles(
+        points, triangles, tags, min_quality=1.e-4)
+    kept, kept_tags, stats = _closed_removal(points, triangles, tags)
+    assert np.array_equal(kept, plain)
+    assert np.array_equal(kept_tags, plain_tags)
+    assert stats["free_edges"] > 0
+    mesh = meshio.Mesh(points, [("triangle", triangles)], cell_data={"gmsh:physical": [tags]})
+    _, repair, topology = mesh_repair.postprocess_mesh(
+        mesh, [], symmetry_planes=(), tolerance=5.e-3)
+    assert topology["unexpected_free_edges"] == stats["free_edges"]
+    assert repair["degenerate_triangles_removed"] == removed

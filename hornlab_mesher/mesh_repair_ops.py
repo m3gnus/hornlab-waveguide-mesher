@@ -274,6 +274,13 @@ def _edge_keys(triangles: np.ndarray, *, uses: str) -> set[tuple[int, int]]:
     return set(zip(table.lo[mask].tolist(), table.hi[mask].tolist()))
 
 
+def _duplicate_faces(triangles: np.ndarray) -> dict[tuple[int, int, int], int]:
+    """Count repeated faces independent of winding and starting corner."""
+    faces, counts = np.unique(np.sort(triangles, axis=1), axis=0, return_counts=True)
+    repeated = counts > 1
+    return dict(zip(map(tuple, faces[repeated].tolist()), counts[repeated].tolist()))
+
+
 def _moved_edges(
     edges: set[tuple[int, int]], moved_to: np.ndarray
 ) -> set[tuple[int, int]]:
@@ -386,6 +393,13 @@ def _remove_degenerate_triangles_closed(
         _edge_keys(closed, uses="shared") - shared
     ):
         return kept, kept_tags, removed
+    # A flip or collapse can flatten a thin tetrahedron into opposite
+    # copies of one face. Edge counts alone call that a closed surface.
+    duplicates = _duplicate_faces(closed)
+    if duplicates:
+        before = _duplicate_faces(kept)
+        if any(count > before.get(face, 0) for face, count in duplicates.items()):
+            return kept, kept_tags, removed
     return closed, closed_tags, len(triangles) - len(closed)
 
 
