@@ -32,8 +32,7 @@ def test_an_infinite_baffle_has_no_box():
 
 
 @pytest.mark.parametrize("item", [
-    "ABEC = {\n SimType = 2\n}\n", "Output = {\n STL = 0\n}\n", "Mesh = {\n LengthSegments = 60\n}\n",
-    "Source = {\n Shape = 2\n}\n", "Report =\n",
+    "ABEC = {\n SimType = 2\n}\n", "Output = {\n STL = 0\n}\n", "Report =\n",
 ])
 def test_ath_passes_over_these(item):
     assert parse_text_config(item + OSSE) == parse_text_config(OSSE)

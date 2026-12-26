@@ -483,9 +483,8 @@ def read_ath_text_values(
     _read_enclosure(reader, flat, blocks)
     flat.setdefault("Mesh.LengthSegments", "30")  # ATH's own count; this package's is 32
 
-    # ATH reads these settings only from dotted names.
-    for prefix, names in (("Morph", ("Morph", "MORPH")), ("GCurve", ("GCurve", "GCURVE")),
-                          ("Mesh", ("Mesh",)), ("Source", ("Source",))):
+    # ATH reads the morph and the guiding curve only from dotted names.
+    for prefix, names in (("Morph", ("Morph", "MORPH")), ("GCurve", ("GCurve", "GCURVE"))):
         for name in names:
             if any(not key.startswith("_") for key in blocks.get(name, {})):
                 reader.notes.append((name, "", f"ATH does not use the {name} = {{...}} block, and this import does not "

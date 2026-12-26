@@ -362,7 +362,7 @@ def test_nested_block_does_not_end_its_parent() -> None:
     ("config", "message"),
     [
         (FLAT_OSSE + "}\n", "closes no block"),
-        (FLAT_OSSE + "Report = {\n  Title = x\n", "never closed"),
+        (FLAT_OSSE + "Mesh.Enclosure = {\n  Depth = 200\n", "never closed"),
         (FLAT_OSSE + "Mesh.Enclosure {\n  Depth = 200\n}\n", "cannot read"),
         (FLAT_OSSE + "garbage line\n", "cannot read"),
     ],
