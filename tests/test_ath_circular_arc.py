@@ -52,24 +52,14 @@ def test_saved_mesher_throat_profile_refusals_are_unchanged(header):
         parse_text_config(header + BLOCK % "" + "Throat.Profile = 3\n")
 
 
-def test_unqualified_flat_arc_refusal_explains_the_end_to_end_boundary():
-    with pytest.raises(ConfigError) as caught:
-        parse_text_config("Length = 120\nThroat.Profile = 3\nCircArc.Radius = 200\n")
-    assert "active flat circular-arc" in str(caught.value)
-    assert "ATH" in caught.value.next_step
-
-
 def test_unknown_circular_arc_key_is_not_hidden_by_noop_selector():
     with pytest.raises(ConfigError, match=r"CircArc\.MadeUp"):
         parse_text_config(BLOCK % "" + "Throat.Profile = 3\nCircArc.MadeUp = 80\n")
 
 
 @pytest.mark.parametrize("text", [
-    "OSSE = {\n}\nLength = 120\nThroat.Profile = 3\n",
     "OSSE = {\nThroat.Profile = 3\n}\nLength = 120\n",
     "OSSE = {\n_L = 120\n}\nLength = 120\nThroat.Profile = 3\n",
-    BLOCK.replace("OSSE", "R-OSSE") % "" + "Throat.Profile = 3\n",
-    "; Ath version V2025-12\n" + BLOCK % "" + "Throat.Profile = 3\n",
 ])
 def test_unmeasured_profile_positions_and_versions_stay_refused(text):
     with pytest.raises(ConfigError, match="Throat.Profile|must set Length"):

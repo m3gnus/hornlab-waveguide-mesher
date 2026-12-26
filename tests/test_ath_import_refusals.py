@@ -149,9 +149,6 @@ def test_noop_items_keep_the_older_text_refusal(header, extra):
         (FLAT_OSSE + "Profile = coords.txt\n", "Profile"),
         (FLAT_OSSE + "Coverage.Angel = 50\n", "Coverage.Angel"),
         (FLAT_OSSE + "Sorce.Shape = 2\n", "Sorce.Shape"),
-        (_rosse() + "Length = 180\n", "Length"),
-        (_rosse() + "Throat.Diameter = 25.4\n", "Throat.Diameter"),
-        (_osse() + "Coverage.Angle = 50\n", "Coverage.Angle"),
     ],
 )
 def test_unknown_top_level_key_is_refused_by_name(config: str, named: str) -> None:
@@ -257,11 +254,7 @@ def test_osse_rotation_precedence(in_block: int | None, top_first: bool) -> None
 @pytest.mark.parametrize("block", [_osse, _rosse])
 def test_in_block_os_se_throat_profile_is_supported(block) -> None:
     assert parse_text_config(block("  Throat.Profile = 1\n")) == parse_text_config(block())
-    if block is _osse:
-        assert parse_text_config(block("  Throat.Profile = 3\n")) == parse_text_config(block())
-        return
-    with pytest.raises(ConfigError, match="Throat.Profile = 3.*only the OS-SE profile"):
-        parse_text_config(block("  Throat.Profile = 3\n"))
+    assert parse_text_config(block("  Throat.Profile = 3\n")) == parse_text_config(block())
 
 
 @pytest.mark.parametrize("rotation", ["0", "0.0", "-0", "0e3"])
@@ -450,13 +443,11 @@ def test_simulation_settings_are_ignored_and_reported(caplog: pytest.LogCaptureF
 def test_circular_arc_angle_is_dormant_for_supported_profiles(block, caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.WARNING, logger="hornlab_mesher.config_parser"):
         assert parse_text_config(block() + "CircArc.TermAngle = 1\n") == parse_text_config(block())
-    assert "ignoring CircArc.TermAngle" in caplog.text
-    assert ("OSSE block" if block is _osse else "only to Throat.Profile = 3") in caplog.text
+    assert "CircArc.TermAngle = 1" in caplog.text
+    assert ("only with Throat.Profile = 3" if "= {" not in block() else "OSSE block") in caplog.text
 
 
-def test_circular_arc_profile_is_still_refused() -> None:
-    with pytest.raises(ConfigError, match="Throat.Profile = 3.*active flat circular-arc"):
-        parse_text_config(FLAT_OSSE + "Throat.Profile = 3\nCircArc.TermAngle = 1\n")
+def test_unknown_circular_arc_setting_is_refused() -> None:
     with pytest.raises(ConfigError, match=r"CircArc\.MadeUp"):
         parse_text_config(FLAT_OSSE + "CircArc.MadeUp = 1\n")
 
@@ -600,7 +591,6 @@ def test_disabled_mesh_block_members_preserve_geometry(member: str, caplog: pyte
     ("MeshCmd = gmsh\n", "MeshCmd", "external mesh command"),
     ("GnuplotPath = gnuplot\n", "GnuplotPath", "plotting executable"),
     ("_Scale.Z = .5\n", "_Scale.Z", "underscore-prefixed ATH item is disabled"),
-    ("CircArc.TermAngle = 1\n", "CircArc.TermAngle", "only to Throat.Profile = 3"),
     ("Morph.Width = 300\n", "Morph.Width", "ATH has no such key"),
     ("GCurve.Distance = 300\n", "GCurve.Distance", "ATH has no such key"),
 ])
@@ -658,7 +648,7 @@ def test_unused_osse_top_level_length_is_reported(caplog: pytest.LogCaptureFixtu
     with caplog.at_level(logging.WARNING, logger="hornlab_mesher.config_parser"):
         assert parse_text_config(_osse() + "Length = 180\n") == parse_text_config(_osse())
     assert len(caplog.records) == 1
-    assert "ignoring Length = 180: ATH uses the OSSE block's L" in caplog.text
+    assert "Length = 180: ATH does not read Length beside the OSSE block" in caplog.text
 
 
 def test_osse_ignored_block_rotation_is_reported(caplog: pytest.LogCaptureFixture) -> None:

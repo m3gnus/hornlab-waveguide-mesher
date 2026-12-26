@@ -1903,6 +1903,9 @@ def _source_auto_angle_deg(params: Mapping[str, Any], formula: str) -> float:
             return adapter.payload["exit_half_angle_deg"]
     if formula == "FREEFORM":
         return _freeform_source_auto_angle_deg(build_freeform_geometry(params).report())
+    if params.get("throatProfile") == 3 and uses_v5_text_import_geometry(params):
+        from .profile_formulas import circular_arc_source_angle_deg
+        return circular_arc_source_angle_deg(params)
     if (uses_v4_text_import_geometry(params) and formula in {"OSSE", "R-OSSE"}
             or uses_v3_text_import_geometry(params) and (
             "athAxialScale" in params or "athThroatExtSegments" in params

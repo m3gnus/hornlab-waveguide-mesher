@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from hornlab_mesher.ath_text_values import read_ath_text_values
-from hornlab_mesher.config_builder import build_geometry_params, resolve_enclosure_bounds
+from hornlab_mesher.config_builder import _source_auto_angle_deg, build_geometry_params, resolve_enclosure_bounds
 from hornlab_mesher.config_parser import ConfigError, parse_text_config
 from hornlab_mesher.profile_formulas import calculate_osse, calculate_osse_curve, calculate_rosse, calculate_rosse_curve
 from hornlab_mesher.profile_sampling import build_point_grid_arrays
@@ -23,6 +23,7 @@ STAMP = "; Waveguide Generator geometry-interpretation: {}\n"
 OSSE = "OSSE = {\n  L = 120\n  r0 = 12.7\n  a0 = 10\n  a = 45\n  k = 1.5\n  s = 0.9\n  n = 4\n  q = 0.99\n%s}\n"
 ROSSE = "R-OSSE = {\n  R = 180\n  r0 = 15\n  a0 = 8\n  a = 48\n  k = 1.8\n  r = 0.4\n  b = 0.25\n  m = 0.84\n  q = 3.4\n%s}\n"
 OLDER = "; Ath version V2025-06\n"
+ARC = OLDER + "Throat.Profile = 3\nThroat.Diameter = 25.4\nLength = 120\nCoverage.Angle = 50\n"
 RECTANGLE = "Morph.TargetShape = 1\nMorph.TargetWidth = 500\nMorph.TargetHeight = 400\nMorph.CornerRadius = 30\n"
 
 
@@ -50,7 +51,8 @@ def test_new_import_is_the_wall_ath_exports(name: str) -> None:
 def test_reopening_an_import_with_its_stamp_keeps_the_wall(name: str) -> None:
     config = parse_text_config(_text(name))
     assert config[TEXT_IMPORT_VERSION_KEY] == TEXT_IMPORT_VERSION == "ath-2026-09a-v5"
-    if name not in {"leading_numbers_and_limits", "names_ath_passes_over", "older_flat_extension_rows",
+    if name not in {"circular_arc_with_settings_it_ignores", "older_flat_misspelt_os_k", "settings_beside_a_profile_block",
+                    "leading_numbers_and_limits", "names_ath_passes_over", "older_flat_extension_rows",
                     "superformula_list", "superformula_members"}:  # a saved design holds what ATH read, not the author's text
         echo = OLDER if name == "older_flat" else ""  # as Waveguide Generator writes it
         np.testing.assert_array_equal(_wall(parse_text_config(STAMP.format(TEXT_IMPORT_VERSION) + echo + _text(name))),
@@ -154,6 +156,14 @@ def test_a_part_of_the_horn_is_cut_from_the_same_wall(name: str, quadrants: str)
     (OSSE % "" + "GCurve.Type = 1\nGCurve.Width = 60\n", r"GCurve\.Width = 60 is too narrow for this horn: .* Set GCurve\.Width to \d+ or more"),
     (OSSE % "" + "GCurve.Type = 1\n", r"GCurve\.Width must be above 0"),
     (OSSE % "" + "GCurve.Type = 3\nGCurve.Width = 200\n", r"GCurve\.Type = 3 is not supported"),
+    (ARC + "Throat.Profile = 4\n", r"Throat\.Profile = 4 is not supported: ATH knows 1 \(OS-SE\) and 3"),
+    (ARC + "GCurve.Type = 1\nGCurve.Width = 300\n", r"GCurve\.Type with a circular-arc throat"),
+    (ARC + "CircArc.TermAngle = 45\n", r"CircArc\.TermAngle = 45 must stay above 0 and below 90 minus Coverage\.Angle"),
+    (ARC + "CircArc.TermAngle = 5 - 6*cos(p)\n", r"CircArc\.TermAngle = .* must stay above 0"),
+    (ARC + "CircArc.Radius = 93\n", r"CircArc\.Radius = 93 is too small to reach .* Use more than 94"),
+    (ARC + "CircArc.Radius = 94\n", r"CircArc\.Radius = 94 turns the wall past a right angle .* Use 147 or more"),
+    (ARC.replace("= 50", "= 0"), r"Coverage\.Angle = 0 must stay between 0 and 90 degrees"),
+    (ARC.replace("= 50", "= 50 - 45*cos(2*p)"), "closes the horn behind its throat"),
     (OSSE % "" + "Morph.TargetShape = 4\n", r"Morph\.TargetShape = 4 is not supported"),
 ])
 def test_what_cannot_match_is_refused_by_name(text: str, message: str) -> None:
@@ -346,6 +356,33 @@ def test_a_saved_design_keeps_the_sampling_rule_it_states() -> None:
 def test_a_slot_formula_that_comes_out_as_zero_is_no_slot() -> None:
     np.testing.assert_allclose(_wall(parse_text_config(OSSE % "" + "Slot.Length = cos(p)^2+sin(p)^2-1\n")),
                                _wall(parse_text_config(OSSE % "")), rtol=0, atol=1e-9)
+
+
+def test_an_arc_names_the_curve_settings_it_ignores(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING):
+        config = parse_text_config(ARC + "CircArc.TermAngle = 12\nTerm.n = 4\nSlot.Length = 9\n")
+    np.testing.assert_array_equal(_wall(config), _wall(parse_text_config(ARC + "CircArc.TermAngle = 12\n")))
+    for key in ("Term.n", "Slot.Length"):
+        assert f"ATH does not use {key} with Throat.Profile = 3" in caplog.text
+    assert "CircArc.TermAngle" not in caplog.text
+
+
+@pytest.mark.parametrize(("coverage", "extra", "angle"), [
+    ("50", "", 11.001), ("50", "Throat.Angle = 25\n", 11.001), ("30", "", -28.998), ("50 + 8*sin(p)^4", "", 17.0),
+    ("50", "CircArc.TermAngle = 12+5*sin(p)^4\n", 23.873), ("50+9*sin(p)^2", "CircArc.Radius = 300\n", 34.185),
+    ("50", "Rot = 4+3*sin(p)^2\n", 16.501), ("50", "Throat.Ext.Length = 20\nThroat.Ext.Angle = 5\nRot = 6\n", 5.0),
+])
+def test_the_source_cap_of_an_arc_is_the_one_ath_builds(coverage: str, extra: str, angle: float) -> None:
+    text = OLDER + f"Throat.Profile = 3\nThroat.Diameter = 40\nLength = 120\nCoverage.Angle = {coverage}\n" + extra
+    params = build_geometry_params(parse_text_config(text))[0]
+    # ATH's cap heights, read from its mesh as angles; it writes them to 0.001 mm.
+    assert _source_auto_angle_deg(params, "OSSE") == pytest.approx(angle, abs=0.005)
+
+
+def test_an_arc_saved_before_v5_stays_refused() -> None:
+    for version in ("ath-2026-09a-v3", "ath-2026-09a-v4"):
+        with pytest.raises(ConfigError, match="active flat circular-arc"):
+            parse_text_config(STAMP.format(version) + ARC)
 
 
 def test_a_setting_ath_does_not_use_is_named_and_changes_nothing(caplog: pytest.LogCaptureFixture) -> None:

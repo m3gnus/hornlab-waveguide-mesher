@@ -27,4 +27,8 @@ profile block, were run in ATH V2025-06, the others in V2026-09a.
 | `points_for_the_corner_only`, `one_point_for_a_side` | The corner takes its points first; the sides get what is left, down to nothing. |
 | `leading_numbers_and_limits` | Settings read as one leading number, and their limits. |
 | `superformula_list`, `superformula_members` | `GCurve.SF`, and 1 for a coefficient that is left out. |
+| `circular_arc`, `circular_arc_radius` | `Throat.Profile = 3`: one circle from the throat to the mouth, by its end angle or its radius. |
+| `circular_arc_with_settings_it_ignores` | The curve settings and `Slot.Length` do nothing there; the extension works as usual. |
+| `settings_beside_a_profile_block` | A profile block owns the horn; what stands beside it is not read, even when it is no formula. |
+| `older_flat_misspelt_os_k` | ATH knows `OS.k` and not `Os.k`. |
 | `names_ath_passes_over` | Settings and a `Morph` block that ATH does not read. |

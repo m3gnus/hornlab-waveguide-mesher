@@ -413,10 +413,13 @@ def _report_ignored_ath_items(
     nested: list[tuple[str, ...]],
     *,
     profile_block: str | None,
+    circular_arc: bool,
 ) -> None:
     """Report skipped parents once; their descendants need no separate warning."""
     for key, value in flat.items():
         if key in {"ABEC.SimType", "Simulation.SimType"}:  # These select geometry topology.
+            continue
+        if key == "CircArc.TermAngle" and circular_arc:
             continue
         reason = _ath_ignore_reason(key, block=False)
         for prefix in (*_SELF_CHECKED_PREFIXES, "Mesh.Enclosure.", "Source."):
@@ -689,9 +692,7 @@ def _reject_unsupported_ath_keys(
         raise ath_refusal("multi-source ATH configs are not supported by this mesher "
             f"(saw {', '.join(multi_source_keys)}); only the single cap/disc throat source is implemented")
     throat_profile = _maybe_number(profile_items.get("Throat.Profile", flat.get("Throat.Profile")))
-    if circular_arc:
-        pass
-    elif throat_profile == 3 and not any(name in blocks for name in _PROFILE_BLOCKS):
+    if throat_profile == 3 and not circular_arc and not any(name in blocks for name in _PROFILE_BLOCKS):
         raise ath_refusal("Throat.Profile = 3: active flat circular-arc import is not supported "
             "through preview, solve meshes and export. Default and high-angle profiles "
             "do not yet match ATH")
@@ -1364,7 +1365,7 @@ def parse_text_config(content: str) -> dict[str, Any]:
     )
 
     _report_ignored_ath_items(flat, blocks, nested,
-                              profile_block=None if saved_profile_layers else profile_block)
+                              profile_block=None if saved_profile_layers else profile_block, circular_arc=circular_arc)
 
     config: dict[str, Any] = {"formula": formula, "profile": canonical_stretch_params(profile), "mesh": mesh, "simType": sim_type}
     if imported_geometry:

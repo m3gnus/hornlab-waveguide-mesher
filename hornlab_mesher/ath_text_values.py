@@ -80,7 +80,7 @@ _PASSED_OVER = {
 #: The circle that Throat.Profile = 3 puts in place of the OS-SE curve.
 _ARC_FORMULAS = ("CircArc.Radius", "CircArc.TermAngle")
 #: What only shapes the OS-SE curve.
-_CURVE_SETTINGS = ("OS.k", "Term.s", "Term.n", "Term.q", "Slot.Length")
+_CURVE_SETTINGS = ("Throat.Angle", "OS.k", "Term.s", "Term.n", "Term.q", "Slot.Length")
 #: A formula that means 0 may miss it by a rounding error.
 _BELOW_ZERO = -1e-9
 #: A circular arc this near to a right angle hangs on the last digits of ATH's arithmetic.
@@ -449,8 +449,8 @@ def _read_circular_arc(reader: _Reader, flat: MutableMapping[str, str]) -> None:
         if key in flat:
             reader.formula(flat, key)
     if _choice(flat, "GCurve.Type"):
-        raise ath_refusal("Throat.Profile = 3 with a guiding curve is not supported, because a match with ATH has not "
-                          "been shown for that. Set GCurve.Type to 0")
+        raise ath_refusal("GCurve.Type with a circular-arc throat (Throat.Profile 3) is not supported, because a match "
+                          "with ATH has not been shown for the two together")
     length, coverage = _values(flat.get("Length", "0")), _values(flat.get("Coverage.Angle", "45"))
     if not length or not coverage or min(length) <= 0.0:
         return  # refused with its own reason
@@ -459,8 +459,8 @@ def _read_circular_arc(reader: _Reader, flat: MutableMapping[str, str]) -> None:
     throat = (_leading_number(flat["Throat.Diameter"]) if "Throat.Diameter" in flat else 25.4) / 2.0
     for index, (reach, angle) in enumerate(zip(length, coverage)):
         if not 0.0 < angle < 90.0:
-            raise ath_refusal(f"Coverage.Angle = {flat['Coverage.Angle']} must stay between 0 and 90 degrees with "
-                              "Throat.Profile = 3")
+            raise ath_refusal(f"Coverage.Angle = {flat['Coverage.Angle']} must stay between 0 and 90 degrees with a "
+                              "circular-arc throat (Throat.Profile 3)")
         half_chord = reach / math.cos(math.radians(angle)) / 2.0
         if fixed:
             if fixed[index] < half_chord:
@@ -478,12 +478,12 @@ def _read_circular_arc(reader: _Reader, flat: MutableMapping[str, str]) -> None:
                     f"CircArc.TermAngle = {flat.get('CircArc.TermAngle', '1')} must stay above 0 and below 90 minus "
                     "Coverage.Angle at every angle around the horn; ATH then builds a broken wall")
         if angle - half_turn <= -90.0 + _ARC_MARGIN_DEG:
-            raise ath_refusal(f"Coverage.Angle = {flat['Coverage.Angle']} is too narrow at some angle for the circular arc of "
-                              "Throat.Profile = 3: the wall would start behind the throat")
+            raise ath_refusal(f"Coverage.Angle = {flat['Coverage.Angle']} is too narrow at some angle for a circular-arc throat "
+                              "(Throat.Profile 3): the wall would start behind the throat")
         # The lowest point of an arc that first runs inwards.
         start = math.radians(angle - half_turn)
         if start < 0.0 and throat - half_chord / math.sin(math.radians(half_turn)) * (1.0 - math.cos(start)) <= 0.0:
-            raise ath_refusal("The circular arc of Throat.Profile = 3 closes the horn behind its throat at some angle. "
+            raise ath_refusal("The circular-arc throat (Throat.Profile 3) closes the horn behind its throat at some angle. "
                               "Raise Coverage.Angle or CircArc.TermAngle")
 
 
@@ -540,7 +540,7 @@ def read_ath_text_values(
             reader.drop(profile, key, f"ATH does not read {key} {where}, and this import does not either.",
                         name=key if block is None else f"{block}.{key}")
 
-    if block is not None:
+    if block in {"OSSE", "R-OSSE"}:  # ATH does not know the spelling ROSSE
         # A profile block owns the whole horn: ATH does not read these beside it, whatever they say.
         for key in (*_LONG_NAMES, "Os.k", *_PROFILE_CHOICE):
             if key in flat and not (key == "Throat.Profile" and _leading_number(flat[key]) == 1):
