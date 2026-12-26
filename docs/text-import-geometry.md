@@ -117,8 +117,15 @@ How ATH reads a value:
   `GCurve.Width`, `AspectRatio`, `Rot`, `SE.n`, `SF.*`, `Throat.Ext.Length`,
   `Throat.Diameter` and the OSSE block's `r0` are one leading number (`40+5` is
   40), limited to ATH's range. Every other profile setting is a formula.
-- A formula ends at `--` or at a comma outside parentheses. `**`, a leading `+`
-  and names ATH does not know are refused.
+- A formula ends at `--` or at a comma outside parentheses. Refused are `**`, a
+  leading `+`, names ATH does not know, `#`, `!=`, `a if b else c`, chained
+  comparisons, arithmetic on a comparison, a comparison as the result, and numbers
+  such as `1_000` or `0b11`. In `x and y or z`, ATH counts a 0 as a yes, so a
+  number that can be 0 is refused there; a comparison is fine.
+- A space or digit of another alphabet inside a setting is refused. ATH stops at
+  it, reads the number as 0 or passes over the setting.
+- `Mesh.AngularSegments`, `LengthSegments` and `CornerSegments` must be plain
+  whole numbers.
 - A setting that belongs to the other form of the file, a `Morph = {...}` or
   `GCurve = {...}` block, and a guiding curve on an R-OSSE are ignored, with a
   warning. So are `s1`, `s2` and `Scale.Z` in the older form without a block.
@@ -138,6 +145,8 @@ How ATH builds the wall:
 - An OSSE mouth that ATH enlarges keeps the walls of the first quadrant and
   mirrors them; an R-OSSE keeps all its walls.
 - A mouth that is larger than the target only at negative x is not enlarged.
+- A mouth is enlarged for any excess over its target, however small (from 5e-12 mm
+  here, below which the last digits of the arithmetic decide).
 - A mouth is enlarged once. The enlarged rectangle moves the walls to other
   azimuths; a wall that then lies outside it does not enlarge the mouth again.
 - A half or a quarter of the horn (`Mesh.Quadrants`) is cut from the whole one: the
@@ -145,14 +154,19 @@ How ATH builds the wall:
 - `Mesh.ThroatExtSegments` applies to files of either age.
 - The corner of the rectangle takes its `Mesh.CornerSegments` points first. The two
   sides share what is left, and a side too short for an interval of its own gets
-  none.
+  none. That holds as well for a corner that takes up the whole of one side.
+- The coverage angle of a guiding curve is looked for between 0 and 90 degrees.
+- Without an enclosure depth, the back of the box is 100 mm behind z = 0 and the
+  front at the mouth of the part of the horn that is built.
 
 Refused, because ATH builds no such horn or a match has not been shown: an OSSE
-morph with a varying length, an R-OSSE wall that crosses the axis, a corner radius larger than half a side of the
-rectangle, more corner intervals than a quarter of `Mesh.AngularSegments` holds
+morph with a varying length, an R-OSSE wall that crosses the axis, a guiding curve
+that no coverage angle reaches, a corner radius larger than half a side of the
+rectangle, or of half of both sides, before the mouth is enlarged, more corner intervals than a quarter of `Mesh.AngularSegments` holds
 (ATH then writes a broken mouth), a mouth rectangle that a rounding error decides
-(a target left out where the guiding curve makes the mouth a whole number of
-millimetres, or an odd number of points to share between two sides that only
+(a target left out where an OSSE mouth, with or without a guiding curve, is a whole
+number of millimetres; a target on the guiding curve of a horn that is not the same
+on both sides; or an odd number of points to share between two sides that only
 differ by rounding), a varying `Scale`, `Scale.Z`, `tmax`, `s1` or `s2`, a negative OSSE
 slot, and `Scale.Z` or `s1`/`s2` in a block file of V2025-06 or earlier, which that
 version ignores and later ones apply.

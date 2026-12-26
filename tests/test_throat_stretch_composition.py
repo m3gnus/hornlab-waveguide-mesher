@@ -73,6 +73,7 @@ def test_active_compositions_require_plain_finite_native_inputs(key, value):
 @pytest.mark.parametrize('expression', REVIEW_EXPRESSIONS)
 @pytest.mark.parametrize('key', ['rot', 'slotLength'])
 def test_review_expressions_refuse_in_ath_text(expression, key):
+    expression = expression.replace('20 if abs(p-pi/64)<0.001 else 0', '(abs(p-pi/64)<0.001 and 20 or 0)')  # as ATH writes it
     with pytest.raises(ConfigError, match=f'throat stretch does not support per-azimuth {KEYS[key][0]} yet'):
         parse_text_config(text_config('OSSE', key, expression) + '\nThroat.Ext.Length = 20')
 

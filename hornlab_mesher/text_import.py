@@ -9,8 +9,10 @@ TEXT_IMPORT_V1 = "ath-2026-08c-v1"
 TEXT_IMPORT_V2 = "ath-2026-09a-v2"
 TEXT_IMPORT_V3 = "ath-2026-09a-v3"
 TEXT_IMPORT_V4 = "ath-2026-09a-v4"
-TEXT_IMPORT_VERSION = "ath-2026-09a-v5"
-TEXT_IMPORT_VERSIONS = (TEXT_IMPORT_V1, TEXT_IMPORT_V2, TEXT_IMPORT_V3, TEXT_IMPORT_V4, TEXT_IMPORT_VERSION)
+TEXT_IMPORT_V5 = "ath-2026-09a-v5"
+#: Oldest first; the last one is what a new import gets.
+TEXT_IMPORT_VERSIONS = (TEXT_IMPORT_V1, TEXT_IMPORT_V2, TEXT_IMPORT_V3, TEXT_IMPORT_V4, TEXT_IMPORT_V5)
+TEXT_IMPORT_VERSION = TEXT_IMPORT_VERSIONS[-1]
 NATIVE_GEOMETRY_VERSION = "native-v1"
 GEOMETRY_STAMP_LABEL = "Waveguide Generator geometry-interpretation:"
 ATH_AXIAL_RULE_KEY = "_athAxialSamplingRule"
@@ -104,28 +106,33 @@ def uses_legacy_ath_rules(values: Mapping[str, Any]) -> bool:
     return uses_v5_text_import_geometry(values) and values.get(ATH_AXIAL_RULE_KEY) == ATH_AXIAL_LEGACY
 
 
+def text_import_at_least(version: Any, first: str) -> bool:
+    """Whether an import version is ``first`` or a later one; no version is neither."""
+    return version in TEXT_IMPORT_VERSIONS[TEXT_IMPORT_VERSIONS.index(first):]
+
+
 def uses_v2_text_import_geometry(values: Mapping[str, Any]) -> bool:
     """V2 geometry rules inherited by later versions, independent of the sampling echo."""
     return (uses_text_import_geometry(values)
-            and values.get(TEXT_IMPORT_VERSION_KEY) != TEXT_IMPORT_V1)
+            and text_import_at_least(values.get(TEXT_IMPORT_VERSION_KEY), TEXT_IMPORT_V2))
 
 
 def uses_v3_text_import_geometry(values: Mapping[str, Any]) -> bool:
     """V3 and later select corrections that move previously saved V2 designs."""
     return (uses_text_import_geometry(values)
-            and values.get(TEXT_IMPORT_VERSION_KEY) in (TEXT_IMPORT_V3, TEXT_IMPORT_V4, TEXT_IMPORT_VERSION))
+            and text_import_at_least(values.get(TEXT_IMPORT_VERSION_KEY), TEXT_IMPORT_V3))
 
 
 def uses_v4_text_import_geometry(values: Mapping[str, Any]) -> bool:
     """V4 and later select corrections that move previously saved V3 designs."""
     return (uses_text_import_geometry(values)
-            and values.get(TEXT_IMPORT_VERSION_KEY) in (TEXT_IMPORT_V4, TEXT_IMPORT_VERSION))
+            and text_import_at_least(values.get(TEXT_IMPORT_VERSION_KEY), TEXT_IMPORT_V4))
 
 
 def uses_v5_text_import_geometry(values: Mapping[str, Any]) -> bool:
-    """Only V5 selects corrections that move previously saved V4 designs."""
+    """V5 and later select corrections that move previously saved V4 designs."""
     return (uses_text_import_geometry(values)
-            and values.get(TEXT_IMPORT_VERSION_KEY) == TEXT_IMPORT_VERSION)
+            and text_import_at_least(values.get(TEXT_IMPORT_VERSION_KEY), TEXT_IMPORT_V5))
 
 
 def text_geometry_version(content: str) -> str | None:

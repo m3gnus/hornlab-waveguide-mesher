@@ -122,12 +122,24 @@ _COVERAGE_ANGLE_MIN = 0.5
 _COVERAGE_ANGLE_MAX = 89.0
 
 
+def _coverage_bracket(params: Mapping[str, Any]) -> tuple[float, float, int]:
+    """Where to look for the coverage angle, and how often to halve it.
+
+    ATH takes any angle from 0 up to 90 degrees. Other designs keep the
+    narrower range and the coarser solution they were saved with.
+    """
+
+    if uses_v5_text_import_geometry(params):
+        return 0.0, 90.0 - 1.0e-6, 50
+    return _COVERAGE_ANGLE_MIN, _COVERAGE_ANGLE_MAX, 24
+
+
 class CoverageInversion(NamedTuple):
     """Result of solving the OSSE coverage angle against a guiding curve.
 
     ``saturated`` names the bracket end the target fell outside of, or is
     ``None`` when the guiding curve was actually met. The bisection is over a
-    fixed ``[0.5, 89]`` degree bracket, and ``_osse_radius`` is monotonically
+    fixed ``[0.5, 89]`` degree bracket (0 to 90 for an ATH import), and ``_osse_radius`` is monotonically
     increasing in the coverage angle, so a target outside ``[r(0.5), r(89)]``
     is unreachable: the solver then returns the nearest bracket end and the
     mouth silently lands somewhere other than the guiding curve. Callers that
@@ -172,11 +184,12 @@ def _probe_osse_coverage_bracket(
     affordable in the preview.
     """
 
+    lowest, highest, _halvings = _coverage_bracket(params)
     r_low = _osse_radius_or_nan(
-        _COVERAGE_ANGLE_MIN, z_main, p, params, a0_deg=a0_deg, r0_main=r0_main
+        lowest, z_main, p, params, a0_deg=a0_deg, r0_main=r0_main
     )
     r_high = _osse_radius_or_nan(
-        _COVERAGE_ANGLE_MAX, z_main, p, params, a0_deg=a0_deg, r0_main=r0_main
+        highest, z_main, p, params, a0_deg=a0_deg, r0_main=r0_main
     )
     if not math.isfinite(r_low) or not math.isfinite(r_high):
         return None
@@ -184,11 +197,11 @@ def _probe_osse_coverage_bracket(
     # AT that end, not outside it.
     if target_radius < r_low:
         return CoverageInversion(
-            _COVERAGE_ANGLE_MIN, "min", r_low, target_radius, z_main, at_mouth
+            lowest, "min", r_low, target_radius, z_main, at_mouth
         )
     if target_radius > r_high:
         return CoverageInversion(
-            _COVERAGE_ANGLE_MAX, "max", r_high, target_radius, z_main, at_mouth
+            highest, "max", r_high, target_radius, z_main, at_mouth
         )
     return None
 
@@ -231,7 +244,7 @@ def _invert_osse_coverage_angle(
         )
 
     def bisect(low: float, high: float) -> float:
-        for _ in range(24):
+        for _ in range(halvings):
             mid = 0.5 * (low + high)
             radius = radius_at(mid)
             if not math.isfinite(radius):
@@ -242,8 +255,7 @@ def _invert_osse_coverage_angle(
                 high = mid
         return 0.5 * (low + high)
 
-    low = _COVERAGE_ANGLE_MIN
-    high = _COVERAGE_ANGLE_MAX
+    low, high, halvings = _coverage_bracket(params)
     # Probe the bracket ends before bisecting: the bisection alone cannot tell
     # "converged onto the target" from "ran into the bracket end", and the
     # latter is wrong geometry rather than an approximation of the requested
@@ -575,6 +587,25 @@ def _resolve_morph_half_dimensions(
     return half_width, half_height
 
 
+#: A wall this little above its target is still on it: ATH enlarges a mouth for any more.
+_MOUTH_ROUNDING_MM = 5.0e-12
+
+
+def ath_mouth_deficit(
+    params: Mapping[str, Any], angles: np.ndarray, raw_mouth: np.ndarray,
+    half_width: float, half_height: float,
+) -> np.ndarray:
+    """How far the bare mouth stands out of its target at each angle; below 0 inside it."""
+
+    target = np.asarray([
+        _morph_target_radius_at_angle(
+            float(radius), float(phi), params,
+            implicit_half_width=half_width, implicit_half_height=half_height,
+        ) for phi, radius in zip(angles, raw_mouth)
+    ])
+    return raw_mouth - target
+
+
 def _ath_no_shrink_half_dimensions(
     params: Mapping[str, Any], angles: np.ndarray, raw_mouth: np.ndarray,
     half_width: float, half_height: float,
@@ -588,16 +619,10 @@ def _ath_no_shrink_half_dimensions(
     y is positive, and enlarges nothing without an x deficit. Versions before V5
     searched the whole mouth.
     """
-    target = np.asarray([
-        _morph_target_radius_at_angle(
-            float(radius), float(phi), params,
-            implicit_half_width=half_width, implicit_half_height=half_height,
-        ) for phi, radius in zip(angles, raw_mouth)
-    ])
-    deficit = raw_mouth - target
+    deficit = ath_mouth_deficit(params, angles, raw_mouth, half_width, half_height)
     along_x, along_y = np.cos(angles), np.sin(angles)
     if uses_v5_text_import_geometry(params):
-        deficit = np.maximum(deficit, 0.0)
+        deficit = np.where(deficit > _MOUTH_ROUNDING_MM, deficit, 0.0)
     else:
         along_x, along_y = np.abs(along_x), np.abs(along_y)
     dx = max(0.0, float(np.max(deficit * along_x)))
@@ -836,6 +861,18 @@ def _morph_factors(
     return factors
 
 
+def ath_quarter_intervals(points_per_quadrant: int, corner_segments: int) -> tuple[int, int]:
+    """ATH's intervals of a quarter mouth: those of the corner, and what is left for its two sides.
+
+    The corner takes ``Mesh.CornerSegments - 1``, at least three, before the
+    sides get any. With fewer than that ATH writes a broken mouth; the second
+    number is then below 0.
+    """
+
+    corner = max(3, int(corner_segments) - 1)
+    return corner, int(points_per_quadrant) - corner
+
+
 class _RoundedRectQuadrantLayout(NamedTuple):
     """Interval budget for one quadrant of a rounded-rectangle morph target."""
 
@@ -868,6 +905,7 @@ def _rounded_rect_quadrant_layout(
     split rounds half to even, as native designs always have.
     ``ath_exact_sides`` (new imports) gives the sides what the arc leaves, down
     to nothing, as ATH does. A side without an interval ends on the arc's next point.
+    ATH uses the same rule when the corner takes up the whole of one side.
     """
 
     points_per_quadrant = max(1, int(points_per_quadrant))
@@ -877,8 +915,9 @@ def _rounded_rect_quadrant_layout(
 
     theta1 = math.atan2(half_height - corner_radius, half_width)
     theta2 = math.atan2(half_height, half_width - corner_radius)
-    arc_segments = 3 if ath_corner_segments is None else max(3, int(ath_corner_segments) - 1)
-    side_segments = max(2, points_per_quadrant - arc_segments)
+    arc_segments, exact_sides = ath_quarter_intervals(
+        points_per_quadrant, 0 if ath_corner_segments is None else ath_corner_segments)
+    side_segments = max(2, exact_sides)
     span1 = theta1
     span2 = math.pi / 2.0 - theta2
     # A corner equal to a half-dimension removes one straight span entirely.
@@ -891,6 +930,15 @@ def _rounded_rect_quadrant_layout(
         return None
     if (collapsed_side1 or collapsed_side2) and points_per_quadrant == 1:
         return None
+
+    def first_side_share(segments: int) -> float:
+        return segments * span1 / max(span1 + span2, 1.0e-12)
+
+    if ath_exact_sides and exact_sides >= 0:
+        side1_segments = int(math.floor(first_side_share(exact_sides) + 0.5 + 1.0e-9))
+        return _RoundedRectQuadrantLayout(
+            theta1=theta1, theta2=theta2, corner_radius=corner_radius, arc_segments=arc_segments,
+            side1_segments=side1_segments, side2_segments=exact_sides - side1_segments)
     if collapsed_side1 or collapsed_side2:
         # Keep the normal three arc intervals when the angular budget permits;
         # low-resolution grids reserve one interval for the surviving wall.
@@ -902,16 +950,12 @@ def _rounded_rect_quadrant_layout(
         side1_segments = points_per_quadrant - arc_segments
         side2_segments = 0
     else:
-        share = side_segments * span1 / max(span1 + span2, 1.0e-12)
+        share = first_side_share(side_segments)
         side1_segments = max(
             1,
             int(round(share)) if ath_corner_segments is None else int(math.floor(share + 0.5 + 1.0e-9)),
         )
         side2_segments = max(1, side_segments - side1_segments)
-        if ath_exact_sides and points_per_quadrant >= arc_segments:
-            side_segments = points_per_quadrant - arc_segments
-            side1_segments = int(math.floor(side_segments * span1 / max(span1 + span2, 1.0e-12) + 0.5 + 1.0e-9))
-            side2_segments = side_segments - side1_segments
     return _RoundedRectQuadrantLayout(
         theta1=theta1,
         theta2=theta2,

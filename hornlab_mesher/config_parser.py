@@ -14,7 +14,7 @@ from difflib import get_close_matches
 from pathlib import Path
 from typing import Any, Mapping
 from .throat_stretch import canonical_stretch_params, validate_stretch_composition, stretch_coefficients
-from .text_import import TEXT_IMPORT_VERSION_KEY, TEXT_IMPORT_VERSION, TEXT_IMPORT_V1, TEXT_IMPORT_V2, TEXT_IMPORT_V4, text_uses_import_geometry, text_geometry_version
+from .text_import import TEXT_IMPORT_VERSION_KEY, TEXT_IMPORT_VERSION, TEXT_IMPORT_V1, TEXT_IMPORT_V2, TEXT_IMPORT_V3, TEXT_IMPORT_V4, TEXT_IMPORT_V5, text_import_at_least, text_uses_import_geometry, text_geometry_version
 from .text_import import ATH_AXIAL_RULE_KEY, ATH_AXIAL_LEGACY, ath_axial_sampling_rule, ath_throat_extension_segments
 from .profile_common import eval_param
 
@@ -779,12 +779,17 @@ def parse_text_config(content: str) -> dict[str, Any]:
         imported_geometry = text_uses_import_geometry(content)
         saved_geometry_version = text_geometry_version(content)
         v2_geometry = imported_geometry and saved_geometry_version != TEXT_IMPORT_V1
-        v3_geometry = imported_geometry and saved_geometry_version not in (TEXT_IMPORT_V1, TEXT_IMPORT_V2)
+        v3_geometry = imported_geometry and (
+            saved_geometry_version is None or text_import_at_least(saved_geometry_version, TEXT_IMPORT_V3))
         axial_rule, ath_version = ath_axial_sampling_rule(content) if imported_geometry and saved_geometry_version != TEXT_IMPORT_V1 else (None, None)
     except ValueError as exc:
         if isinstance(exc, UserRefusal):
             raise
         raise ConfigError(str(exc)) from exc
+    if imported_geometry and saved_geometry_version is None:
+        from .ath_text_values import check_ath_text_characters
+
+        check_ath_text_characters(content)
     blocks, flat, nested = _parse_ath_blocks(
         content, merge_profiles=imported_geometry and saved_geometry_version is None,
     )
@@ -1117,7 +1122,8 @@ def parse_text_config(content: str) -> dict[str, Any]:
         if not v3_geometry:
             raise ath_refusal("Mesh.ThroatExtSegments requires ath-2026-09a-v3; keep the saved design unchanged or explicitly reimport a copy with the v3 stamp")
         if (formula == "OSSE" and axial_rule == ATH_AXIAL_LEGACY
-                and saved_geometry_version not in (None, TEXT_IMPORT_VERSION)):
+                and saved_geometry_version is not None
+                and not text_import_at_least(saved_geometry_version, TEXT_IMPORT_V5)):
             raise ath_refusal("Mesh.ThroatExtSegments requires the current ATH OSSE sampling rule")
         try:
             mesh["athThroatExtSegments"] = ath_throat_extension_segments(
@@ -1370,7 +1376,7 @@ def parse_text_config(content: str) -> dict[str, Any]:
     if gcurve:
         config["gcurve"] = gcurve
     if enclosure:
-        if config.get(TEXT_IMPORT_VERSION_KEY) in (TEXT_IMPORT_V4, TEXT_IMPORT_VERSION):
+        if text_import_at_least(config.get(TEXT_IMPORT_VERSION_KEY), TEXT_IMPORT_V4):
             # ATH's box has sharp edges unless EdgeRadius is given.
             enclosure.setdefault("edge_mm", 0.0)
         if imported_geometry and saved_geometry_version is None and "Dim" not in enc_items:
@@ -1411,7 +1417,12 @@ def parse_text_config(content: str) -> dict[str, Any]:
             # which is not the first row of an R-OSSE with a slot. Saved imports
             # keep the depth they were built with, from the first row.
             first = 0.0 if fresh_import else geometry.inner_points[:, 0, 2].min()
-            depth = float(geometry.inner_points[:, -1, 2].max() - first + 100)
+            built = geometry
+            if fresh_import and str(config["mesh"].get("quadrants", 1234)) != "1234":
+                # The front is at the mouth of the part that is built, which
+                # on an uneven horn is not the farthest point of the whole.
+                built = resolve_geometry({**probe, "mesh": {**probe["mesh"], "quadrants": config["mesh"]["quadrants"]}}).geometry
+            depth = float(built.inner_points[:, -1, 2].max() - first + 100)
             if not sized_box and not 0 < depth < float("inf"):
                 raise ValueError(f"the default enclosure depth is {depth:g} mm")
         except (ValueError, ArithmeticError) as exc:
@@ -1437,15 +1448,16 @@ def parse_text_config(content: str) -> dict[str, Any]:
     if active or trunc is not None:
         from .config_builder import build_geometry_params
         build_geometry_params(config)
-    if imported_geometry and saved_geometry_version is None and "morphTarget" in morph:
+    if imported_geometry and saved_geometry_version is None and ("morphTarget" in morph or gcurve):
         from .config_builder import build_geometry_params
-        from .profile_sampling import (validate_ath_corner_points_import, validate_ath_rectangle_import,
-                                       validate_ath_rosse_rectangle_import)
+        from .profile_sampling import (validate_ath_corner_points_import, validate_ath_guiding_curve_import,
+                                       validate_ath_rectangle_import, validate_ath_rosse_rectangle_import)
         try:
             params = build_geometry_params(config)[0]
         except (ArithmeticError, ValueError):
             params = None  # reported by the build, as before
         if params is not None:
+            validate_ath_guiding_curve_import(params)
             validate_ath_corner_points_import(params)
             validate_ath_rosse_rectangle_import(params)
             validate_ath_rectangle_import(params)

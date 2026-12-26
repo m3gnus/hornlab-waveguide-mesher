@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from hornlab_mesher.ath_text_values import read_ath_text_values
-from hornlab_mesher.config_builder import build_geometry_params
+from hornlab_mesher.config_builder import build_geometry_params, resolve_enclosure_bounds
 from hornlab_mesher.config_parser import ConfigError, parse_text_config
 from hornlab_mesher.profile_formulas import calculate_osse, calculate_osse_curve, calculate_rosse, calculate_rosse_curve
 from hornlab_mesher.profile_sampling import build_point_grid_arrays
@@ -61,6 +62,7 @@ SAVED = {
     "extension_morph_start": 28746.031273, "lopsided_osse_enlarged_mouth": 22323.403307, "older_block": 21548.799068,
     "rotated_osse_rectangle": 23188.392356, "slot_fixed_part_rosse": 29460.974886, "steep_rosse": 3642.438428,
     "varying_length_extension": 31284.673164,
+    "corner_takes_the_height": 8877.51303, "guide_near_ninety_degrees": 2663.253909, "uneven_cone_a_hair_outside_its_target": 17966.861211,
 }
 
 
@@ -75,6 +77,9 @@ def test_a_design_saved_as_v4_keeps_its_own_wall(name: str) -> None:
     (STAMP.format("ath-2026-09a-v4"), "mouth_enlarged_once", 32, 63144.351566),
     (STAMP.format("ath-2026-09a-v4"), "one_point_for_a_side", 28, 50820.40303),
     (STAMP.format("ath-2026-09a-v4"), "points_for_the_corner_only", 24, 43213.314869),
+    (STAMP.format("ath-2026-09a-v4"), "corner_takes_the_width", 24, 42891.262898),
+    (STAMP.format("ath-2026-09a-v4"), "corner_takes_a_side_of_an_enlarged_mouth", 32, 67041.612034),
+    ("; Parameter config\n", "corner_takes_the_height", 24, 38994.43994),
     ("; Parameter config\n", "mouth_enlarged_once", 40, 64885.63051),
     ("; Parameter config\n", "one_point_for_a_side", 32, 51133.972702),
     ("; Parameter config\n", "points_for_the_corner_only", 24, 39099.962637),
@@ -131,6 +136,22 @@ def test_a_part_of_the_horn_is_cut_from_the_same_wall(name: str, quadrants: str)
     (OSSE % "" + "Rot = 2**2\n", r"ATH cannot read Rot = 2\*\*2: it does not know \*\*"),
     (OSSE % "" + "Rot = +2\n", "does not accept a \\+ sign"),
     (OSSE % "" + "Rot = foo(p)\n", "it does not know foo"),
+    (OSSE % "" + "Rot = 5 if p > 1 else 0\n", "it does not know if and else"),
+    (OSSE % "" + "Rot = 5*(p > 1)\n", "cannot calculate with the answer of a comparison"),
+    (OSSE % "" + "Rot = p > 1\n", "gives the answer of a comparison and not a number"),
+    (OSSE % "" + "Rot = p > 1 and 45\n", "gives the answer of a comparison and not a number"),
+    (OSSE % "" + "Rot = p and 45 or 40\n", "a 0 in front of and/or counts as a yes in ATH"),
+    (OSSE % "" + "Rot = 0 < p < 2 and 5 or 0\n", "it compares only two values at a time"),
+    (OSSE % "" + "Rot = p != 1 and 5 or 0\n", "it does not know !="),
+    (OSSE % "" + "Rot = 1_0 + 2\n", "a number written like that"),
+    (OSSE % "" + "Rot = 0b11 + 2\n", "a number written like that"),
+    (OSSE % "" + "Rot = 5 # turned\n", "it does not know #"),
+    ((OSSE % "").replace("a = 45", "a = \uff14\uff15"), "a space or digit that is not an ordinary one"),
+    ((OSSE % "").replace("a = 45", "a = 45\u00a0"), "The line a = 45 holds a space or digit that is not an ordinary one"),
+    (OSSE % "" + "Mesh.AngularSegments = \uff16\uff14\n", "a space or digit that is not an ordinary one"),
+    (OSSE % "" + RECTANGLE + "Mesh.CornerSegments = x\n", r"Mesh\.CornerSegments = x needs a whole number"),
+    (OSSE % "" + "Mesh.AngularSegments = 32.5\n", r"Mesh\.AngularSegments = 32\.5 needs a whole number"),
+    (OSSE % "" + "GCurve.Type = 1\nGCurve.Width = 60\n", r"GCurve\.Width = 60 is too narrow for this horn: .* Set GCurve\.Width to \d+ or more"),
     (OSSE % "" + "GCurve.Type = 1\n", r"GCurve\.Width must be above 0"),
     (OSSE % "" + "GCurve.Type = 3\nGCurve.Width = 200\n", r"GCurve\.Type = 3 is not supported"),
     (OSSE % "" + "Morph.TargetShape = 4\n", r"Morph\.TargetShape = 4 is not supported"),
@@ -142,6 +163,11 @@ def test_what_cannot_match_is_refused_by_name(text: str, message: str) -> None:
 
 GUIDE = "GCurve.Type = 1\nGCurve.Width = 300\nGCurve.AspectRatio = 0.8\nMorph.TargetShape = 1\nMorph.CornerRadius = 20\n"
 SQUARE = "Morph.TargetShape = 1\nMorph.TargetWidth = 300\nMorph.TargetHeight = 300\nMesh.CornerSegments = 6\n"
+UNEVEN = (OSSE % "").replace("a0 = 10", "a0 = 10 + 8*cos(p)")
+CONE = "OSSE = {\n  L = 100\n  r0 = 12.5\n  a0 = 45\n  a = 45\n  k = 1\n  s = 0\n  n = 4\n  q = 0.99\n}\n"
+WHOLE = CONE.replace("12.5", "35")  # the mouth radius is 135 mm
+WHOLE_FLAT = ("Length = 100\nThroat.Diameter = 70\nThroat.Angle = 45\nCoverage.Angle = 45\nOS.k = 1\nTerm.s = 0\n"
+              "Term.n = 4\nTerm.q = 0.99\n")
 TIE = r"The corners of the mouth \(Mesh\.CornerSegments\) leave an odd number of points for two equal sides, .* Set Mesh\.CornerSegments to 7"
 
 
@@ -151,6 +177,20 @@ TIE = r"The corners of the mouth \(Mesh\.CornerSegments\) leave an odd number of
     (OSSE % "" + GUIDE + "Morph.TargetHeight = 260\n", r"Morph\.TargetWidth is not given, .* whether ATH takes 300 or 302 mm"),
     (OSSE % "" + GUIDE + "Morph.TargetWidth = 310\n", r"Morph\.TargetHeight is not given, .* whether ATH takes 240 or 242 mm"),
     ((OSSE % "").replace("a = 45", "a = 45 + 0.000001*cos(2*p)") + SQUARE + "Mesh.AngularSegments = 32\n", TIE),
+    (OSSE % "" + RECTANGLE.replace("500", "400").replace("= 30", "= 200"),
+     r"Morph\.CornerRadius = 200 is half of both sides of the mouth, and ATH builds no wall then\. Use 199\.99 or less"),
+    (OSSE % "" + RECTANGLE.replace("500", "200").replace("400", "200").replace("= 30", "= 100"), "is half of both sides"),
+    (CONE + "Morph.TargetShape = 1\nMorph.CornerRadius = 113\n" + "Morph.TargetWidth = 226\n", "is half of both sides"),
+    (UNEVEN + GUIDE + "Morph.TargetWidth = 300\nMorph.TargetHeight = 260\nMesh.AngularSegments = 32\n",
+     r"Morph\.TargetWidth puts the mouth exactly on the guiding curve of a horn .* Set Morph\.TargetWidth to 301"),
+    (UNEVEN + GUIDE + "Morph.TargetWidth = 310\nMorph.TargetHeight = 240.00004\nMesh.AngularSegments = 32\n",
+     r"Set Morph\.TargetHeight to 241"),
+    (WHOLE + "Morph.TargetShape = 1\n",
+     r"Morph\.TargetWidth and Morph\.TargetHeight are not given, and the mouth is exactly 270 mm\. .* takes 270 or 272 mm"),
+    (WHOLE.replace("a = 45", "a = 45 - 3*(1-cos(p))") + "Morph.TargetShape = 1\n",
+     r"Morph\.TargetWidth is not given, .* Give Morph\.TargetWidth a value, for example 272"),
+    (WHOLE + "Morph.TargetShape = 1\nMorph.TargetHeight = 300\nMorph.AllowShrinkage = 1\n", r"Morph\.TargetWidth is not given"),
+    (WHOLE_FLAT + "Morph.TargetShape = 1\n", "the mouth is exactly 270 mm"),
 ])
 def test_a_rectangle_ath_breaks_or_leaves_to_rounding_is_refused_at_import(text: str, message: str) -> None:
     with pytest.raises(ConfigError, match=message):
@@ -169,8 +209,47 @@ def test_corners_with_too_few_points_come_before_a_varying_depth() -> None:
     OSSE % "" + GUIDE + "Morph.TargetWidth = 310\nMorph.TargetHeight = 260\n",
     (OSSE % "").replace("a = 45", "a = 45 + 0.000001*cos(2*p)") + SQUARE.replace("= 6", "= 7") + "Mesh.AngularSegments = 32\n",
     OSSE % "" + SQUARE + "Mesh.AngularSegments = 32\n",
+    OSSE % "" + RECTANGLE.replace("500", "400").replace("= 30", "= 199.99"),
+    UNEVEN + GUIDE + "Morph.TargetWidth = 301\nMorph.TargetHeight = 260\nMesh.AngularSegments = 32\n",
+    UNEVEN + GUIDE + "Morph.TargetWidth = 300.0001\nMorph.TargetHeight = 260\nMesh.AngularSegments = 32\n",
+    OSSE % "" + GUIDE + "Morph.TargetWidth = 300\nMorph.TargetHeight = 260\n",  # the same on both sides
+    WHOLE + "Morph.TargetShape = 1\nMorph.TargetWidth = 270\nMorph.TargetHeight = 270\n",
+    WHOLE + "Morph.TargetShape = 1\nMorph.TargetWidth = 272\nMorph.TargetHeight = 272\n",
+    WHOLE + "Morph.TargetShape = 2\n",
+    WHOLE.replace("r0 = 35", "r0 = 35.000000001") + "Morph.TargetShape = 1\n",
+    (ROSSE % "").replace("R = 180", "R = 150") + "Morph.TargetShape = 1\n",
 ])
 def test_what_those_refusals_ask_for_opens(text: str) -> None:
+    assert np.isfinite(_wall(parse_text_config(text))).all()
+
+
+def test_foreign_characters_outside_the_settings_do_not_matter() -> None:
+    text = OSSE % "" + "; caf\u00e9\u00a0\u2013 45\u00b0\nReport = {\nTitle = \uff14\u00a05\n}\n"
+    np.testing.assert_array_equal(_wall(parse_text_config("\ufeff" + text)), _wall(parse_text_config(OSSE % "")))
+
+
+def test_a_guiding_curve_just_wide_enough_opens() -> None:
+    guide = OSSE % "" + "GCurve.Type = 1\nGCurve.AspectRatio = 0.7\nGCurve.Width = "
+    with pytest.raises(ConfigError, match="is too narrow") as refused:
+        parse_text_config(guide + f"{100}\n")
+    width = int(re.search(r"GCurve\.Width\W? to (\d+)", str(refused.value))[1])
+    mouth = np.abs(_wall(parse_text_config(guide + f"{width}\n"))[:, -1, :2]).max(axis=0)
+    np.testing.assert_allclose(mouth, [width / 2, 0.35 * width], rtol=0, atol=1e-6)
+    with pytest.raises(ConfigError, match="is too narrow"):
+        parse_text_config(guide + f"{width - 1}\n")
+
+
+@pytest.mark.parametrize("quadrants", ["1", "12", "14", "1234"])
+@pytest.mark.parametrize("length", ["120", "120 - 20*cos(p)", "120 + 20*cos(p)", "120 - 20*sin(p)"])
+def test_the_back_of_a_box_without_a_depth_is_100_mm_behind_the_throat(length: str, quadrants: str) -> None:
+    config = parse_text_config((OSSE % "").replace("L = 120", f"L = {length}") + "Mesh.Enclosure = {\n  EdgeRadius = 5\n}\n"
+                               f"ABEC.SimType = 2\nMesh.Quadrants = {quadrants}\n")
+    assert resolve_enclosure_bounds(config, warn_prefix=None)["z_back"] == pytest.approx(-100.0, abs=1e-6)
+
+
+@pytest.mark.parametrize("version", ["ath-2026-09a-v4", "ath-2026-09a-v5"])
+def test_only_a_new_import_checks_how_a_formula_is_written(version: str) -> None:
+    text = STAMP.format(version) + (OSSE % "").replace("a = 45", "a = 45 if p > 9 else 45") + RECTANGLE
     assert np.isfinite(_wall(parse_text_config(text))).all()
 
 
@@ -191,6 +270,9 @@ def test_settings_only_the_newer_ath_reads_are_harmless_when_they_change_nothing
     ({"Rot": "pow(2,2), 7"}, {"Rot": "pow(2,2)"}),
     ({"Scale": "0.5+0.5"}, {"Scale": "1"}),
     ({"Throat.Ext.Length": "x"}, {"Throat.Ext.Length": "0"}),
+    ({"Rot": "p > 1 and 45 or 40"}, {"Rot": "p > 1 and 45 or 40"}),
+    ({"Rot": "40 + (p >= 1 and p < 2 and 5 or 0)"}, {"Rot": "40 + (p >= 1 and p < 2 and 5 or 0)"}),
+    ({"Rot": "7 % 4 + 9 // 2 - 1e1 + .5"}, {"Rot": "7 % 4 + 9 // 2 - 1e1 + .5"}),
 ])
 def test_values_are_read_as_ath_reads_them(flat: dict[str, str], expected: dict[str, str]) -> None:
     items = {"Morph.TargetShape": "1", **flat}

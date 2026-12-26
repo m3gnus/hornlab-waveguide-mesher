@@ -20,6 +20,10 @@ profile block, were run in ATH V2025-06, the others in V2026-09a.
 | `wall_across_axis`, `older_wall_across_axis` | Radii pushed across the axis: positive in V2026-09a, negative in V2025-06. |
 | `short_side` | A side too short for an interval of its own gets none. |
 | `mouth_enlarged_once` | ATH enlarges a mouth once, also when a wall is still outside the enlarged rectangle. |
+| `large_corner_enlarged_once` | The same with a corner that takes most of the mouth. |
+| `corner_takes_the_width`, `corner_takes_the_height`, `corner_takes_a_side_of_an_enlarged_mouth` | A corner of exactly half of one side leaves that side no interval; the other side gets the rest. |
+| `uneven_cone_a_hair_outside_its_target` | ATH enlarges a mouth for an excess of 1e-10 mm, and then mirrors its first quadrant. |
+| `guide_near_zero_coverage`, `guide_near_ninety_degrees` | ATH finds any coverage angle from 0 to 90 degrees for a guiding curve. |
 | `points_for_the_corner_only`, `one_point_for_a_side` | The corner takes its points first; the sides get what is left, down to nothing. |
 | `leading_numbers_and_limits` | Settings read as one leading number, and their limits. |
 | `superformula_list`, `superformula_members` | `GCurve.SF`, and 1 for a coefficient that is left out. |

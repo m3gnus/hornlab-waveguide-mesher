@@ -25,7 +25,11 @@ Note = tuple[str, str, str]
 #: ATH's rounded-rectangle corner when Morph.CornerRadius is left out (User Guide 4.1.2).
 ATH_DEFAULT_CORNER_MM = 35
 
-_LEADING_NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][+-]?\d+)?")
+_LEADING_NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][+-]?\d+)?", re.ASCII)
+
+
+#: 1_000, 0b11 and 0o17, which the formula reader takes for numbers.
+_FOREIGN_NUMBER = re.compile(r"(?<!\w)(?:0[bBoO]|\d[\w.]*_)", re.ASCII)
 
 
 class _Limits(NamedTuple):
@@ -103,6 +107,96 @@ def _formula_part(value: str) -> str:
     return text.strip()
 
 
+#: A character inside a setting that looks like a space or a digit, or like nothing, but is no such thing to ATH.
+_INVISIBLE = frozenset("\u200b\u200c\u200d\u2060\ufeff")
+#: Text and paths of the author's own; no part of the horn.
+_FREE_TEXT = ("Output", "Report", "GridExport", "MeshCmd", "GnuplotPath", "_")
+
+
+def check_ath_text_characters(content: str) -> None:
+    """Refuse a setting that holds a pasted space or digit of another alphabet.
+
+    ATH stops at it or reads the number as 0, and in a name it passes over the
+    setting. The text readers would take it for an ordinary space or digit.
+    """
+    blocks: list[str] = []
+    for line in content.removeprefix("\ufeff").split("\n"):
+        setting = line.split(";", 1)[0]
+        name, equals, value = setting.partition("=")
+        if setting.strip() == "}":
+            blocks = blocks[:-1]
+        elif equals and value.strip() == "{":
+            blocks.append(name.strip())
+        if (not equals or any(block.startswith(_FREE_TEXT) for block in (*blocks, name.strip()))):
+            continue
+        if any(ord(char) > 127 and (char.isspace() or char.isdigit()) or char in _INVISIBLE for char in setting):
+            plain = "".join(" " if char.isspace() else "" if char in _INVISIBLE else char for char in setting)
+            raise ath_refusal(f"The line {' '.join(plain.split())} holds a space or digit that is not an ordinary one, which "
+                              "happens when text is pasted from a page or document. ATH does not read it as it looks. "
+                              "Type the line again")
+
+
+#: What ATH calculates with. Text the formula reader does not take at all keeps that reader's refusal.
+_ARITHMETIC = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow)
+_COMPARISONS = (ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Eq)
+_NUMBER = frozenset({"number"})
+_YES_OR_NO = frozenset({"yes", "no"})
+
+
+class _AthStopsHere(Exception):
+    pass
+
+
+class _NotOurs(Exception):
+    """The formula reader refuses this itself."""
+
+
+def _formula_kinds(node: ast.AST, tested: bool = False) -> frozenset[str]:
+    """What a part of a formula can come out as in ATH: a number, a yes, a no.
+
+    ``tested`` says that an ``and`` or an ``or`` decides on the part's value.
+    """
+
+    def number(part: ast.AST) -> None:
+        if _formula_kinds(part) != _NUMBER:
+            raise _AthStopsHere("it cannot calculate with the answer of a comparison; write (p > 1 and 5 or 0) for a number")
+
+    if isinstance(node, ast.BoolOp):
+        *deciding, last = node.values
+        kinds: frozenset[str] = frozenset()
+        for part in deciding:
+            kinds |= _formula_kinds(part, tested=True)
+        going_on = kinds - {"no"} if isinstance(node.op, ast.And) else kinds & {"no"}
+        return (kinds - going_on) | _formula_kinds(last, tested) if going_on else kinds
+    if isinstance(node, ast.Compare):
+        if any(isinstance(op, ast.NotEq) for op in node.ops):
+            raise _AthStopsHere("it does not know !=")
+        if not all(isinstance(op, _COMPARISONS) for op in node.ops):
+            raise _NotOurs
+        if len(node.ops) > 1:
+            raise _AthStopsHere("it compares only two values at a time; join two comparisons with and")
+        number(node.left)
+        number(node.comparators[0])
+        return _YES_OR_NO
+    if isinstance(node, ast.IfExp):
+        raise _AthStopsHere("it does not know if and else; write (p > 1 and 45 or 40)")
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.UAdd):
+        raise _AthStopsHere("it does not accept a + sign in front of a number")
+    if isinstance(node, ast.BinOp) and isinstance(node.op, _ARITHMETIC):
+        number(node.left)
+        number(node.right)
+    elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        number(node.operand)
+    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
+        for argument in node.args:
+            number(argument)
+    elif not (isinstance(node, ast.Constant) and type(node.value) in {int, float} or isinstance(node, ast.Name)):
+        raise _NotOurs
+    if tested and any(abs(value) < 1.0e-9 for value in _values(ast.unparse(node))):
+        raise _AthStopsHere("a 0 in front of and/or counts as a yes in ATH and as a no in this import; use a comparison there")
+    return _NUMBER
+
+
 def _check_formula(name: str, value: str) -> None:
     """Refuse a formula ATH stops at. Malformed ones keep their own refusal."""
     if _is_plain(value) and not value.startswith("+"):
@@ -114,14 +208,26 @@ def _check_formula(name: str, value: str) -> None:
         tree = None
     if "**" in value:
         reason = "it does not know **; write ^ for a power"
+    elif not value.isascii():
+        reason = "it holds a character that is not part of a formula"
+    elif "#" in value:
+        reason = "it does not know #; write ; in front of a remark"
+    elif _FOREIGN_NUMBER.search(value):
+        reason = "it does not know a number written like that"
     elif tree is not None:
         # frexp and modf give two values; the formula reader says so.
         unknown = sorted({node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
                          - _FORMULA_NAMES - {"frexp", "modf"})
-        if any(isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.UAdd) for node in ast.walk(tree)):
-            reason = "it does not accept a + sign in front of a number"
-        elif unknown:
+        if unknown:
             reason = "it does not know " + ", ".join(unknown)
+        else:
+            try:
+                if _formula_kinds(tree.body) != _NUMBER:
+                    reason = "it gives the answer of a comparison and not a number"
+            except _AthStopsHere as stop:
+                reason = str(stop)
+            except _NotOurs:
+                pass
     if not value:
         reason = "it holds no number"
     if reason:
@@ -190,10 +296,10 @@ class _Reader:
                 self.drop(items, key, f"ATH builds no {what} with {switch} = {state}, and does not read {key} then.")
 
 
-def oversized_corner_refusal(corner: float, side_name: str, side: float, *, left_out: bool = False) -> Exception:
+def oversized_corner(corner: float, side_name: str, side: float, *, left_out: bool = False) -> str:
     written = " (ATH's value when it is left out)" if left_out else ""
-    return ath_refusal(f"Morph.CornerRadius = {_format(corner)}{written} is more than half of {side_name}, and "
-                       f"a match with ATH has not been shown for that. Use at most {_format(math.floor(5 * side) / 10)}")
+    return (f"Morph.CornerRadius = {_format(corner)}{written} is more than half of {side_name}, and "
+            f"a match with ATH has not been shown for that. Use at most {_format(max(1, math.ceil(5 * side) - 1) / 10)}")
 
 
 def _choice(items: Mapping[str, str], key: str) -> int:
@@ -223,8 +329,8 @@ def _read_morph(reader: _Reader, flat: MutableMapping[str, str]) -> None:
         for key in ("Morph.TargetWidth", "Morph.TargetHeight"):
             side = _leading_number(flat.get(key, "0"))
             if 0 < side < 2 * corner:
-                raise oversized_corner_refusal(corner, f"{key} = {_format(side)}", side,
-                                               left_out="Morph.CornerRadius" not in flat)
+                raise ath_refusal(oversized_corner(corner, f"{key} = {_format(side)}", side,
+                                               left_out="Morph.CornerRadius" not in flat))
 
 
 def _read_guiding_curve(reader: _Reader, flat: MutableMapping[str, str], formula: str) -> None:
@@ -370,6 +476,11 @@ def read_ath_text_values(
                 continue  # not of the wall
             if any(math.isinf(_leading_number(part)) for part in value.split(",")):
                 raise ath_refusal(f"{name}{key} = {value} is not a finite number")
+    # ATH takes a whole number from the start of these; one that is written otherwise has no clear meaning.
+    for key in ("Mesh.AngularSegments", "Mesh.LengthSegments", "Mesh.CornerSegments"):
+        written = flat.get(key, "0").strip().strip('"').strip()
+        if not _is_plain(written) or not float(written).is_integer():
+            raise ath_refusal(f"{key} = {flat[key]} needs a whole number")
     if "Throat.Ext.Length" in flat:
         reader.number(flat, "Throat.Ext.Length", _Limits(0, 1000))
     radius_key = "Throat.Diameter" if block is None else "r0" if formula == "OSSE" else None

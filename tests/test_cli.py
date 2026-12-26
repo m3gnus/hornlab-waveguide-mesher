@@ -270,7 +270,7 @@ OSSE = {
   L = 80
 }
 GCurve.Type = 2
-GCurve.Width = 75
+GCurve.Width = 90
 GCurve.SF = 1,1,8,0.6,5,2
 Mesh.LengthSegments = 4
 Mesh.SubdomainSlices = 2,4
@@ -285,7 +285,7 @@ Mesh.InterfaceResolution = 12
 
     assert formula == "OSSE"
     assert params["gcurveType"] == 2
-    assert params["gcurveWidth"] == 75
+    assert params["gcurveWidth"] == 90
     # ATH's one m counts for both terms.
     assert [params[f"gcurveSf{name}"] for name in ("A", "B", "M1", "M2", "N1", "N2", "N3")] == [1, 1, 8, 8, 0.6, 5, 2]
     # ATH slice indices shift by one onto grid rings (last slice = mouth).
