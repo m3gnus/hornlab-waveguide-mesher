@@ -1574,16 +1574,19 @@ def _why_ath_mouth_is_uncertain(params: Mapping[str, Any], raw: tuple[float, flo
                 + _any_of(f"{names[index]} to {math.floor(2.0 * asked[index] + 0.01) + 1}" for index in on_curve))
     touches = guided and min(abs(built[0] - raw[0]), abs(built[1] - raw[1])) < _GUIDED_MOUTH_MM
     nearly = abs(built[0] - built[1])
-    # A horn that is the same all around is enlarged on its axes, by exactly as much on both.
+    # A horn that is the same all around is enlarged on its axes. Equal targets then grow by exactly as much,
+    # but unequal ones meet in a square only up to a rounding error (on an R-OSSE exactly).
+    unequal = abs(asked[0] - asked[1]) > _SAME_HALF_MM
     enlarged = (margin is not None and max(built[0] - asked[0], built[1] - asked[1]) > 0.0
-                and _varies_around_the_axis(params))
+                and (_varies_around_the_axis(params)
+                     or unequal and _normalise_formula(params.get("type")) == "OSSE"))
     if not (nearly > _SAME_HALF_MM or touches or enlarged) or nearly > 2.0 * _GUIDED_MOUTH_MM:
         return None
     corner_intervals, side_intervals = _ath_quarter_intervals(params)
     if side_intervals & 1:
         return ("The corners of the mouth (Mesh.CornerSegments) leave an odd number of points for two equal sides, and a "
-                f"rounding error decides which side ATH gives the extra one. Set Mesh.CornerSegments to {corner_intervals + 2}, or make "
-                "Morph.TargetWidth and Morph.TargetHeight differ")
+                f"rounding error decides which side ATH gives the extra one. Set Mesh.CornerSegments to {corner_intervals + 2}"
+                + ("" if unequal else ", or make Morph.TargetWidth and Morph.TargetHeight differ"))
     return None
 
 

@@ -179,6 +179,10 @@ TIE = r"The corners of the mouth \(Mesh\.CornerSegments\) leave an odd number of
     ((OSSE % "").replace("a = 45", "a = 45 + 0.000001*cos(2*p)") + SQUARE + "Mesh.AngularSegments = 32\n", TIE),
     # The bulge on the diagonal enlarges both sides alike, but for a rounding error.
     ((OSSE % "").replace("a = 45", "a = 45 - 30*cos(4*p)") + SQUARE + "Mesh.AngularSegments = 32\n", TIE),
+    # The 270 mm mouth enlarges both to 280 x 280. ATH changed sides between r0 = 34.9999999, 35 and 35.0000001.
+    *((WHOLE.replace("r0 = 35", f"r0 = {r0}") + SQUARE.replace("Width = 300", f"Width = {width}").replace("Height = 300", f"Height = {height}")
+       + "Morph.CornerRadius = 20\nMesh.AngularSegments = 32\n", TIE + "$")
+      for r0 in ("34.9999999", "35", "35.0000001") for width, height in ((280, 260), (260, 280))),
     (OSSE % "" + RECTANGLE.replace("500", "400").replace("= 30", "= 200"),
      r"Morph\.CornerRadius = 200 is half of both sides of the mouth, and ATH builds no wall then\. Use 199\.99 or less"),
     (OSSE % "" + RECTANGLE.replace("500", "200").replace("400", "200").replace("= 30", "= 100"), "is half of both sides"),
@@ -211,6 +215,9 @@ def test_corners_with_too_few_points_come_before_a_varying_depth() -> None:
     OSSE % "" + GUIDE + "Morph.TargetWidth = 310\nMorph.TargetHeight = 260\n",
     (OSSE % "").replace("a = 45", "a = 45 + 0.000001*cos(2*p)") + SQUARE.replace("= 6", "= 7") + "Mesh.AngularSegments = 32\n",
     OSSE % "" + SQUARE + "Mesh.AngularSegments = 32\n",
+    WHOLE + SQUARE.replace("300", "260") + "Morph.CornerRadius = 20\nMesh.AngularSegments = 32\n",
+    WHOLE + SQUARE.replace("Width = 300", "Width = 280").replace("Height = 300", "Height = 260").replace("= 6", "= 7")
+    + "Morph.CornerRadius = 20\nMesh.AngularSegments = 32\n",
     OSSE % "" + RECTANGLE.replace("500", "400").replace("= 30", "= 199.99"),
     UNEVEN + GUIDE + "Morph.TargetWidth = 301\nMorph.TargetHeight = 260\nMesh.AngularSegments = 32\n",
     UNEVEN + GUIDE + "Morph.TargetWidth = 300.0001\nMorph.TargetHeight = 260\nMesh.AngularSegments = 32\n",
