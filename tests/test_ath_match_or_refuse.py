@@ -373,15 +373,21 @@ def test_a_superellipse_guide_passes_over_superformula_values() -> None:
 
 def _with_named_values(text: str, refusal: Exception) -> str:
     """The text with every value that a refusal names, as a person would type it."""
-    said = str(refusal).replace("\u201c", "").replace("\u201d", "") + " " + getattr(refusal, "next_step", "").replace("\u201c", "").replace("\u201d", "")
-    number, setting = r"([\d.]*\d)", r"((?:Morph|Mesh|GCurve)\.\w+)"
+    said = " ".join((str(refusal), getattr(refusal, "user_message", ""), getattr(refusal, "next_step", "")))
+    said = said.replace("\u201c", "").replace("\u201d", "")
+    number, setting = r"([\d.]*\d)", r"((?:(?:Morph|Mesh|GCurve|Slot|R-OSSE)\.\w+|L))"
     named = [found for one in re.findall(rf"Set ({setting[1:-1]} to {number}(?: and {setting[1:-1]} to {number})*)", said)
              for found in re.findall(rf"{setting} to {number}", one[0])]
     named += re.findall(rf"{setting} a value, for example {number}", said)
+    named += re.findall(rf"{setting} = \S+ needs a whole number, for example {number}", said)
     named += [("Morph.CornerRadius", value) for value in re.findall(rf"Use (?:at most )?{number}", said)]
     assert named, said
     for name, value in named:
-        text = re.sub(rf"(?m)^{re.escape(name)} = .*\n", "", text) + f"{name} = {value}\n"
+        member = name.removeprefix("R-OSSE.")
+        if name == "L" or member != name:
+            text = re.sub(rf"(?m)^(\s*){member} = .*$", rf"\g<1>{member} = {value}", text)
+        else:
+            text = re.sub(rf"(?m)^{re.escape(name)} = .*\n", "", text) + f"{name} = {value}\n"
     return text
 
 
@@ -453,3 +459,25 @@ def test_corner_segments_do_not_matter_without_a_rectangle(morph: str, caplog: p
             wall = _wall(parse_text_config(OSSE % "" + morph + f"Mesh.CornerSegments = {value}\n"))
         np.testing.assert_array_equal(wall, plain)
         assert ("ATH uses Mesh.CornerSegments only for a rectangular mouth" in caplog.text) == (value in {"x", "4.5"})
+
+
+@pytest.mark.parametrize("text,settings", [
+    # The length alone is left to the build; with a second fault the import names both.
+    ((OSSE % "").replace("L = 120", "L = 120 - 10*sin(p)^2") + RECTANGLE.replace("= 30", "= 210"), ["L", "Morph.CornerRadius"]),
+    ((ROSSE % "").replace("R = 180", "R = 180 - 20*sin(p)^2") + RECTANGLE.replace("= 30", "= 210"), ["R-OSSE.R", "Morph.CornerRadius"]),
+    (OSSE % "" + SQUARE.replace("= 6", "= 4.5") + "Morph.CornerRadius = 160\nMesh.AngularSegments = 32.5\n",
+     ["Mesh.CornerSegments", "Mesh.AngularSegments", "Morph.CornerRadius"]),
+    # The first width that is wide enough cannot be reached either: only the one that works is named.
+    ("OSSE = {\n  L = 104.7\n  r0 = 21\n  a0 = 11\n  a = 45\n  k = 1.7\n  s = 0.9\n  n = 4\n  q = 0.99\n}\n"
+     "GCurve.Type = 1\nGCurve.Width = 60\nMorph.TargetShape = 1\nMorph.CornerRadius = 150\n",
+     ["GCurve.Width", "Morph.CornerRadius", "Mesh.CornerSegments"]),
+])
+def test_every_setting_is_named_once_with_the_value_that_opens(text: str, settings: list[str]) -> None:
+    with pytest.raises(ConfigError) as refused:
+        parse_text_config(text)
+    said = refused.value.user_message.replace("\u201c", "").replace("\u201d", "") + " " + refused.value.next_step
+    for name in settings:
+        assert len(re.findall(rf"(?:Set|and) {re.escape(name)} to \d|{re.escape(name)} = [^.]*(?:\.\d)?[^.]* (?:Use at most|for example) \d", said)) <= 1
+        assert name in said
+    assert f"Make all {len(settings)} changes" in refused.value.next_step
+    assert np.isfinite(_wall(parse_text_config(_with_named_values(text, refused.value)))).all()

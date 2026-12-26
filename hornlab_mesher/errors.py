@@ -5,6 +5,8 @@ logs. Applications display only the three explicit user-facing fields.
 """
 from __future__ import annotations
 
+from typing import Any, Mapping
+
 from .controls import control_label
 
 
@@ -83,6 +85,26 @@ def ath_refusal(diagnostic: str) -> UserRefusal:
         message = text
         step = "Correct the named value or line in the ATH text, then import it again."
     return UserRefusal("ATH text", message.rstrip(".") + ".", step, diagnostic=diagnostic)
+
+
+def with_remedy(refusal: UserRefusal, settings: Mapping[str, Any]) -> UserRefusal:
+    """Attach the settings that the remedy in the text names, as the builder calls them (None: left out)."""
+    refusal.remedy_settings = dict(settings)
+    return refusal
+
+
+def revise_remedy(refusal: UserRefusal, old: Any, new: Any) -> bool:
+    """Name another value in the remedy of a refusal; False when the text does not name the old one."""
+    import re
+
+    if old is None or new is None:
+        return False
+    value = re.compile(rf"( to | most |Use |example ){re.escape(f'{old:.10g}')}(?![\d.]*\d)(?: or (?:more|less))?")
+    texts = [value.sub(rf"\g<1>{new:.10g}", text) for text in (refusal.user_message, refusal.next_step, str(refusal))]
+    if texts[:2] == [refusal.user_message, refusal.next_step]:
+        return False
+    refusal.user_message, refusal.next_step, refusal.args = texts[0], texts[1], (texts[2],)
+    return True
 
 
 def join_ath_refusals(refusals: list[UserRefusal]) -> UserRefusal:

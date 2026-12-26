@@ -1,5 +1,5 @@
 from __future__ import annotations
-from .errors import UserRefusal, ath_refusal, control_refusal, join_ath_refusals
+from .errors import UserRefusal, ath_refusal, control_refusal, join_ath_refusals, revise_remedy, with_remedy
 
 import functools
 import logging
@@ -1338,6 +1338,39 @@ def _depth_is_constant(depths: Any) -> bool:
     return bool(np.ptp(depths) <= 1.0e-9 * max(1.0, float(np.max(np.abs(depths)))))
 
 
+def _depends_on_azimuth(value: Any) -> bool:
+    # The formula reader takes a wide or a slanted p for a p too.
+    return isinstance(value, str) and re.search(r"\bp\b", unicodedata.normalize("NFKC", value)) is not None
+
+
+def _same_all_around(params: Mapping[str, Any], names: Mapping[str, str], solved: Callable[[dict[str, Any]], bool],
+                     otherwise: str) -> tuple[str, dict[str, Any]]:
+    """The fewest of ``names`` to write as one number, each its value at p = 0, for ``solved`` to hold."""
+
+    level = {}
+    for key in names:
+        if _depends_on_azimuth(params.get(key)):
+            try:
+                level[key] = float(f"{eval_param(params[key], 0.0):.10g}")
+            except (ArithmeticError, ValueError):
+                return otherwise, {}
+    for settings in (*({key: value} for key, value in level.items()), level):
+        try:
+            if settings and solved({**params, **settings}):
+                return "Set " + " and ".join(f"“{names[key]}” to {value:.10g}" for key, value in settings.items()), settings
+        except (ArithmeticError, ValueError):
+            continue
+    return otherwise, {}
+
+
+def _level_rosse_depth(params: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    keys = (*_ROSSE_BODY_KEYS, "tmax")
+    return _same_all_around(
+        params, {key: f"R-OSSE.{key}" for key in keys},
+        lambda trial: _depth_is_constant(_rosse_search_depths(trial)) and not _depends_on_azimuth(trial.get("tmax")),
+        "Make the depth the same all around the mouth")
+
+
 def _rosse_rectangle_refusal(reason: str, remedy: str, *, plain_reason: str | None = None) -> UserRefusal:
     # ``plain_reason`` spells settings in words: a client that maps setting
     # names in the diagnostic to general help would hide this specific reason.
@@ -1385,16 +1418,18 @@ def _require_ath_rosse_rectangle(params: Mapping[str, Any]) -> None:
             "Use expressions that are valid for every angle p, or make the depth the same all around the mouth, then "
             "try again.") from exc
     if len(depths) != 1:
-        raise _rosse_rectangle_refusal(
+        level, settings = _level_rosse_depth(params)
+        raise with_remedy(_rosse_rectangle_refusal(
             f"Its depth changes from about {min(depths):.6g} to {max(depths):.6g} mm around the mouth, and ATH builds no "
             "rectangle unless the depth rounds to the same whole millimetre everywhere.",
-            "Make the depth the same all around the mouth, or remove “Morph.TargetShape”, then try again.")
+            f"{level}, or remove “Morph.TargetShape”, then try again."), settings)
     if unproven:
+        level, settings = _level_rosse_depth(params)
         reason = "Its depth changes around the mouth, and a match with ATH has not been shown together with {}."
-        raise _rosse_rectangle_refusal(
+        raise with_remedy(_rosse_rectangle_refusal(
             reason.format(", ".join(f"“{name}”" for name, _words in unproven)),
-            "Remove the named settings, or make the depth the same all around the mouth, then try again.",
-            plain_reason=reason.format(", ".join(words for _name, words in unproven)))
+            f"{level}, or remove the named settings, then try again.",
+            plain_reason=reason.format(", ".join(words for _name, words in unproven))), settings)
 
 
 def _require_ath_osse_morph(params: Mapping[str, Any]) -> None:
@@ -1408,11 +1443,15 @@ def _require_ath_osse_morph(params: Mapping[str, Any]) -> None:
     except (ArithmeticError, ValueError):
         return  # reported by the build itself
     if not _depth_is_constant(lengths):
-        raise UserRefusal(
+        level, settings = _same_all_around(
+            params, {"L": "L", "slotLength": "Slot.Length"},
+            lambda trial: _depth_is_constant([osse_length_config(trial, p)[1] for p in _ROSSE_DEPTH_AZIMUTHS]),
+            "Use one number for “L” and “Slot.Length”")
+        raise with_remedy(UserRefusal(
             "ATH text",
             f"This OSSE morph cannot be built as ATH builds it. The horn length changes from about {min(lengths):.6g} "
             f"to {max(lengths):.6g} mm around the mouth, and ATH builds no morph unless it is the same everywhere.",
-            "Use one number for “L” and “Slot.Length”, or remove “Morph.TargetShape”, then try again.")
+            f"{level}, or remove “Morph.TargetShape”, then try again."), settings)
 
 
 def _ath_builds_rosse_morph(params: Mapping[str, Any], z_values: np.ndarray) -> bool:
@@ -1494,9 +1533,10 @@ def _check_rosse_rectangle(params: Mapping[str, Any], whole: Callable[[], _Impor
                 return  # not this check's concern; the build reports it
             if isinstance(exc, UserRefusal):
                 raise  # it names the setting that stops the wall
-            raise _rosse_rectangle_refusal(
+            level, settings = _level_rosse_depth(params)
+            raise with_remedy(_rosse_rectangle_refusal(
                 "Its depth changes around the mouth, and this target could not be built on it.",
-                "Make the depth the same all around the mouth, then try again.") from exc
+                f"{level}, then try again."), settings) from exc
     z = np.asarray(grid["inner_grid"], dtype=np.float64)[..., 2]
     if _depth_is_constant(z.max(axis=1)):
         return
@@ -1513,7 +1553,7 @@ def _check_rosse_rectangle(params: Mapping[str, Any], whole: Callable[[], _Impor
         return
     near = (round(fixed + sign * step / 1000.0, 3) for step in range(1, 1000) for sign in (1, -1))
     other = next((value for value in near if 0.0 < value <= ATH_MAX_MORPH_FIXED_PART and starts_on_one_row(value)), 0.0)
-    raise _with_remedy(_rosse_rectangle_refusal(
+    raise with_remedy(_rosse_rectangle_refusal(
         "Its depth changes around the mouth, and the start of the morph falls between two mesh rows, "
         "where a match with ATH has not been shown.",
         f"Set “Morph.FixedPart” to {other:g}, then try again."), {"morphFixed": other})
@@ -1554,9 +1594,7 @@ _SAME_HALF_MM = 1.0e-5
 
 
 def _varies_around_the_axis(params: Mapping[str, Any]) -> bool:
-    # The formula reader takes a wide or a slanted p for a p too.
-    return _guiding_curve_active(params, 0.0) or any(
-        isinstance(value, str) and re.search(r"\bp\b", unicodedata.normalize("NFKC", value)) for value in params.values())
+    return _guiding_curve_active(params, 0.0) or any(map(_depends_on_azimuth, params.values()))
 
 
 def _any_of(values: Any) -> str:
@@ -1650,7 +1688,7 @@ def check_ath_corner_radius(values: Mapping[str, Any], *, left_out: bool = False
              for name, key in (("Morph.TargetWidth", "morphWidth"), ("Morph.TargetHeight", "morphHeight"))]
     side, name = min(((side, name) for side, name in sides if side > 0.0), default=(math.inf, ""), key=lambda given: given[0])
     if side < 2.0 * corner:
-        raise _with_remedy(ath_refusal(oversized_corner(corner, f"{name} = {side:.15g}", side, left_out=left_out)),
+        raise with_remedy(ath_refusal(oversized_corner(corner, f"{name} = {side:.15g}", side, left_out=left_out)),
                            {"morphCorner": largest_corner(side)})
 
 
@@ -1662,7 +1700,7 @@ def _check_corner_points(params: Mapping[str, Any]) -> None:
     corner_points, left_for_sides = _ath_quarter_intervals(params)
     if left_for_sides < 0:
         enough = 8 * math.ceil(corner_points / 2)
-        raise _with_remedy(ath_refusal(
+        raise with_remedy(ath_refusal(
             f"Each corner of the mouth takes {corner_points} intervals (Mesh.CornerSegments), but Mesh.AngularSegments leaves "
             "fewer for a quarter of the mouth. ATH then writes a broken mouth. "
             f"Set Mesh.AngularSegments to {enough} or more"), {"angularSegments": enough})
@@ -1717,7 +1755,7 @@ def _check_guiding_curve(params: Mapping[str, Any]) -> None:
     width = eval_param(params.get("gcurveWidth"), 0.0, 0.0)
     if wider > 1.0:
         enough = math.floor(width * wider + 0.01) + 1
-        raise _with_remedy(ath_refusal(
+        raise with_remedy(ath_refusal(
             f"GCurve.Width = {width:.10g} is too narrow for this horn: even with a coverage angle of 0 the wall lies outside the "
             f"guiding curve, and ATH builds no wall. Set GCurve.Width to {enough} or more"), {"gcurveWidth": enough})
     if narrower < 1.0:
@@ -1725,7 +1763,7 @@ def _check_guiding_curve(params: Mapping[str, Any]) -> None:
         text = f"GCurve.Width = {width:.10g} cannot be reached by any coverage angle below 90 degrees. "
         if other is None:
             raise ath_refusal(text + "Remove the GCurve settings, or give the horn a mouth nearer to that width")
-        raise _with_remedy(ath_refusal(text + f"Set GCurve.Width to {other}"), {"gcurveWidth": other})
+        raise with_remedy(ath_refusal(text + f"Set GCurve.Width to {other}"), {"gcurveWidth": other})
 
 
 def _check_mouth_rectangle(params: Mapping[str, Any], whole: Callable[[], _ImportCheckGrid]) -> None:
@@ -1741,42 +1779,77 @@ def _check_mouth_rectangle(params: Mapping[str, Any], whole: Callable[[], _Impor
     _grid, uncertain, _fault = whole()  # a wall that cannot be built is reported by the build
     if uncertain is not None:
         reason, remedy = uncertain
-        raise _with_remedy(ath_refusal(reason), remedy)
+        raise with_remedy(ath_refusal(reason), remedy)
 
 
-def _with_remedy(refusal: UserRefusal, settings: Mapping[str, Any]) -> UserRefusal:
-    """Attach the settings that the remedy in the text names, as the builder calls them."""
-    refusal.remedy_settings = dict(settings)
-    return refusal
+def _check_build(params: Mapping[str, Any]) -> None:
+    """Raise what the build of this file refuses by the name of a setting; the import alone leaves it to the build."""
+
+    try:
+        build_point_grid_arrays(params)
+    except UserRefusal:
+        raise
+    except (ArithmeticError, ValueError):
+        pass
 
 
-def validate_ath_import(params: Mapping[str, Any], *, corner_left_out: bool = False) -> None:
+def _refused_by_build(params: Mapping[str, Any]) -> UserRefusal | None:
+    """The depth refusal that the import alone leaves to the build."""
+
+    try:
+        if _normalise_formula(params.get("type")) == "OSSE":
+            if _morph_active(params, 0.0):
+                _require_ath_osse_morph(params)
+        elif _morph_target_shape(params, 0.0) == 1 and not _body_depth_is_constant(params):
+            _require_ath_rosse_rectangle(params)
+    except UserRefusal as refusal:
+        return refusal
+    return None
+
+
+def validate_ath_import(params: Mapping[str, Any], *, corner_left_out: bool = False,
+                        known: Sequence[UserRefusal] = ()) -> None:
     """Refuse, at import, a guiding curve or a morph on which ATH's wall is not met.
 
     After each refusal the check goes on with the remedy applied, so that one
-    message names all that has to change, and what it asks for opens.
+    message names all that has to change, and what it asks for opens. The
+    remedies of ``known`` refusals are in ``params`` already.
     """
 
     refusals: list[UserRefusal] = []
-    changed: set[str] = set()
-    while True:
+    changed = {key: refusal for refusal in known for key in refusal.remedy_settings}
+    left_to_build = False
+    for _attempt in range(12):
         whole = functools.lru_cache(maxsize=1)(functools.partial(_import_check_grid, params))
+        refusal = None
         try:
             check_ath_corner_radius(params, left_out=corner_left_out)
             _check_guiding_curve(params)
             _check_corner_points(params)
             _check_rosse_rectangle(params, whole)
-            _check_mouth_rectangle(params, whole)
-        except UserRefusal as refusal:
-            refusals.append(refusal)
-            remedy = getattr(refusal, "remedy_settings", {})
-            if not remedy or changed & set(remedy):
-                break
-            changed |= set(remedy)
-            params = {**params, **remedy}
-        else:
+            refusal = _refused_by_build(params)
+            if refusal is None:
+                _check_mouth_rectangle(params, whole)
+                if refusals or known:
+                    _check_build(params)
+            elif not refusals:
+                left_to_build = True
+        except UserRefusal as raised:
+            refusal = raised
+        if refusal is None:
             break
-    if refusals:
+        remedy = getattr(refusal, "remedy_settings", {})
+        again = changed.keys() & remedy.keys()
+        if not all(revise_remedy(changed[key], params[key], remedy[key]) for key in again):
+            refusals.append(refusal)
+            break
+        if not again:
+            refusals.append(refusal)
+        if not remedy:
+            break
+        changed.update({key: changed.get(key, refusal) for key in remedy})
+        params = {key: value for key, value in {**params, **remedy}.items() if value is not None}
+    if refusals and (known or not left_to_build or len(refusals) > 1):
         raise join_ath_refusals(refusals)
 
 
@@ -1840,10 +1913,10 @@ def _ath_rosse_morph_factors(
     rate = _morph_rate(params, phi)
     blend = (progress[index + 1 :] - start) / (1.0 - start)
     if start > 1.0 and rate != round(rate) and np.any(blend < 0.0):
-        raise control_refusal(
+        raise with_remedy(control_refusal(
             f"Morph.FixedPart starts this R-OSSE morph beyond the mouth's depth, where Morph.Rate {rate:g} has no real blend (ATH writes NaN). Lower Morph.FixedPart or use a whole-number Morph.Rate.",
             "Fixed part", "Lower Fixed part or use a whole number in Morph rate.",
-            message="The morph starts beyond the mouth depth, where this Morph rate cannot blend the profile.")
+            message="The morph starts beyond the mouth depth, where this Morph rate cannot blend the profile."), {"morphRate": max(1, round(rate))})
     factors[index + 1 :] = np.power(blend, rate)
     return factors, index
 

@@ -18,7 +18,7 @@ import re
 from contextlib import contextmanager
 from typing import Iterator, Mapping, MutableMapping, NamedTuple
 
-from .errors import UserRefusal, ath_refusal, join_ath_refusals
+from .errors import UserRefusal, ath_refusal, join_ath_refusals, with_remedy
 from .profile_morph import ATH_MAX_MORPH_FIXED_PART, ATH_MAX_MORPH_TARGET_MM, ATH_MIN_MORPH_RATE
 
 Note = tuple[str, str, str]
@@ -461,11 +461,14 @@ def _read_newer_settings(reader: _Reader, flat: MutableMapping[str, str],
 
 def read_ath_text_values(
     flat: MutableMapping[str, str], blocks: MutableMapping[str, MutableMapping[str, str]],
-    *, legacy: bool = False,
+    *, legacy: bool = False, held: list[UserRefusal] | None = None,
 ) -> list[Note]:
     """Rewrite a fresh import in place to ATH's reading, and say what changed.
 
     ``legacy`` means that the file is one of ATH V2025-06 or earlier.
+
+    With ``held``, a file whose only faults are point counts is read on with the
+    counts that the refusals name, and the refusals go there instead.
 
     Each note is ``(setting, value as written, sentence)``. Applying this to
     its own result changes nothing.
@@ -510,10 +513,17 @@ def read_ath_text_values(
         reader.drop(flat, "Mesh.CornerSegments", "ATH uses Mesh.CornerSegments only for a rectangular mouth "
                                                  "(Morph.TargetShape = 1), and does not use it here.")
     # ATH takes a whole number from the start of these; one that is written otherwise has no clear meaning.
-    for key in ("Mesh.AngularSegments", "Mesh.LengthSegments", "Mesh.CornerSegments"):
+    counts: list[UserRefusal] = []
+    for key, parameter, usual in (("Mesh.AngularSegments", "angularSegments", 64), ("Mesh.LengthSegments", "lengthSegments", 20),
+                                  ("Mesh.CornerSegments", "cornerSegments", 6)):
         if not _is_whole_number(flat.get(key, "0")):
-            with reader.check(flat, key):
-                raise ath_refusal(f"{key} = {flat[key]} needs a whole number")
+            count = math.floor(min(_leading_number(flat[key]), 1000.0))
+            if count < 4:
+                count = usual
+            counts.append(with_remedy(ath_refusal(f"{key} = {flat[key]} needs a whole number, for example {count}"),
+                                      {parameter: count}))
+            flat[key] = str(count)
+    reader.refusals += counts
     if "Throat.Ext.Length" in flat:
         reader.number(flat, "Throat.Ext.Length", _Limits(0, 1000))
     radius_key = "Throat.Diameter" if block is None else "r0" if formula == "OSSE" else None
@@ -564,6 +574,8 @@ def read_ath_text_values(
         elif min(_values(flat.get("Slot.Length", "0")), default=0.0) < _BELOW_ZERO:
             raise ath_refusal(f"Slot.Length = {flat['Slot.Length']} is below 0, and a match with ATH has not been shown "
                               "for that on an OSSE horn; use 0 or more")
-    if reader.refusals:
+    if held is not None and reader.refusals == counts:
+        held += counts
+    elif reader.refusals:
         raise join_ath_refusals(reader.refusals)
     return reader.notes
