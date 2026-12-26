@@ -1,5 +1,6 @@
 """Compatibility of the generated and imported mesh repair callers."""
 
+import meshio
 import numpy as np
 import pytest
 
@@ -340,3 +341,12 @@ def test_a_merge_leaves_a_corner_of_a_tag_line_in_place():
         beside, corner = numbering[4], numbering[0]
         assert moved_to[beside] == corner and moved_to[corner] == corner
         assert len(merged) == 4 and beside not in merged
+
+
+def test_an_imported_closed_mesh_stays_closed_without_its_needle():
+    points, triangles, tags = _closed_box_with_a_needle()
+    mesh = meshio.Mesh(points, [("triangle", triangles)], cell_data={"gmsh:physical": [tags]})
+    repaired, repair, topology = mesh_repair.postprocess_mesh(
+        mesh, [], symmetry_planes=(), tolerance=5.0e-3)
+    assert topology["free_edges"] == topology["nonmanifold_edges"] == 0
+    assert len(repaired.cells_dict["triangle"]) == len(triangles)

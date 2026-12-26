@@ -15,7 +15,8 @@ from .mesh_repair_ops import (
     DEGENERATE_MIN_QUALITY,
     WELD_TOLERANCE_MM,
     _compact_unused_vertices,
-    _remove_degenerate_triangles,
+    _remove_degenerate_triangles,  # noqa: F401  (part of the import repair API)
+    _remove_degenerate_triangles_closed,
     _weld_near_duplicate_vertices,
 )
 from .mesh_validation import (
@@ -611,7 +612,7 @@ def postprocess_mesh(
         tol_mm=millimetres_to_step_units(WELD_TOLERANCE_MM, unit_scale_to_m),
     )
     welded_vertices = max(0, distinct_before - (int(len(np.unique(triangles))) if len(triangles) else 0))
-    triangles, tags, degenerate_removed = _remove_degenerate_triangles(
+    triangles, tags, degenerate_removed = _remove_degenerate_triangles_closed(
         points, triangles, tags, min_quality=DEGENERATE_MIN_QUALITY
     )
 
