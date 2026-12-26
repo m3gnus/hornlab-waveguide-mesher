@@ -157,6 +157,9 @@ class HornEnclosure:
     ath_lf_envelope: bool = False
     # Resolved geometry only; placement relations belong to the caller.
     woofers: tuple[EnclosureWoofer, ...] = ()
+    # Set by the mesher when the usual division of a half box fails: divide
+    # the baffle where the wall's own mouth curves meet. The shape is the same.
+    divide_at_origin: bool = False
 
     def __post_init__(self):
         if self.dim_mm is not None:

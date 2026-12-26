@@ -1578,16 +1578,19 @@ def _build_enclosure_box(
         sector_axis_x = 0.0 if x_open else 0.5 * (x_min + x_max)
         sector_axis_y = 0.0 if y_open else 0.5 * (bounds["y_min"] + bounds["y_max"])
         # An off-centre mouth can bulge across the seam to the middle of the
-        # box. Then divide at the origin, where the wall's own curves meet, as
-        # the full model does.
-        if not x_open and _baffle_seam_crosses_mouth(
-            mouth_curves, along=1, axis=sector_axis_x, edge=by1 - edge_depth
+        # box. A coarse mesh may still step over a slight crossing, so the
+        # mesher divides at the origin, as the full model does, only when the
+        # mesh came out incomplete.
+        if enclosure.divide_at_origin:
+            sector_axis_x = sector_axis_y = 0.0
+        elif (
+            not x_open and _baffle_seam_crosses_mouth(
+                mouth_curves, along=1, axis=sector_axis_x, edge=by1 - edge_depth)
+        ) or (
+            not y_open and _baffle_seam_crosses_mouth(
+                mouth_curves, along=0, axis=sector_axis_y, edge=bx1 - edge_depth)
         ):
-            sector_axis_x = 0.0
-        if not y_open and _baffle_seam_crosses_mouth(
-            mouth_curves, along=0, axis=sector_axis_y, edge=bx1 - edge_depth
-        ):
-            sector_axis_y = 0.0
+            bounds["seam_crosses_mouth"] = True
         # A reduced grid covers one or two quadrants: quarter -> Q1; half about
         # the xz plane (quadrants 12) -> Q1+Q2; half about the yz plane
         # (quadrants 14) -> Q1+Q4. Build one rounded-rectangle sector per
