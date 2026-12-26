@@ -196,11 +196,11 @@ def test_config_builds_carry_the_osse_bulge():
     assert r_bulged[:, 10] - r_flat[:, 10] == pytest.approx(np.full(16, 10.0))
 
 
-def test_ath_text_os_h_is_honoured(tmp_path):
-    params, _formula = _ath_text_params(
-        tmp_path, "bulge", "Length = 100\nCoverage.Angle = 45\nOS.h = 10\n"
-    )
-    assert params["h"] == 10
+def test_ath_text_os_h_is_honoured_only_in_a_saved_design(tmp_path):
+    text = "Length = 100\nCoverage.Angle = 45\nOS.h = 10\n"
+    saved = "; Waveguide Generator geometry-interpretation: ath-2026-09a-v4\n" + text
+    assert _ath_text_params(tmp_path, "saved", saved)[0]["h"] == 10
+    assert _ath_text_params(tmp_path, "fresh", text)[0]["h"] == 0  # ATH builds no bulge from it
 
 
 # --------------------------------------------------------------------- M2 ---
