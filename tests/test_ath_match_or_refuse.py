@@ -177,6 +177,8 @@ TIE = r"The corners of the mouth \(Mesh\.CornerSegments\) leave an odd number of
     (OSSE % "" + GUIDE + "Morph.TargetHeight = 260\n", r"Morph\.TargetWidth is not given, .* whether ATH takes 300 or 302 mm"),
     (OSSE % "" + GUIDE + "Morph.TargetWidth = 310\n", r"Morph\.TargetHeight is not given, .* whether ATH takes 240 or 242 mm"),
     ((OSSE % "").replace("a = 45", "a = 45 + 0.000001*cos(2*p)") + SQUARE + "Mesh.AngularSegments = 32\n", TIE),
+    # The bulge on the diagonal enlarges both sides alike, but for a rounding error.
+    ((OSSE % "").replace("a = 45", "a = 45 - 30*cos(4*p)") + SQUARE + "Mesh.AngularSegments = 32\n", TIE),
     (OSSE % "" + RECTANGLE.replace("500", "400").replace("= 30", "= 200"),
      r"Morph\.CornerRadius = 200 is half of both sides of the mouth, and ATH builds no wall then\. Use 199\.99 or less"),
     (OSSE % "" + RECTANGLE.replace("500", "200").replace("400", "200").replace("= 30", "= 100"), "is half of both sides"),

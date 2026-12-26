@@ -1495,8 +1495,7 @@ def _with_whole_mouth(params: Mapping[str, Any], formula: str, quadrants: str) -
     """
     if (quadrants in {"", "1234"} or formula not in {"OSSE", "R-OSSE"} or not uses_v5_text_import_geometry(params)
             or not _morph_active(params, 0.0) or ACOUSTIC_MORPH_DIMENSIONS_KEY in params
-            or not (_guiding_curve_active(params, 0.0) or any(
-                isinstance(value, str) and re.search(r"\bp\b", value) for value in params.values()))):
+            or not _varies_around_the_axis(params)):
         return params
     try:
         whole = build_point_grid_arrays({**params, "quadrants": "1234", "wallThickness": 0.0, "scale": 1.0,
@@ -1520,6 +1519,11 @@ _GUIDED_MOUTH_MM = 5.0e-5
 _FREE_MOUTH_MM = 1.0e-10
 #: Two half sizes nearer than this are the same size.
 _SAME_HALF_MM = 1.0e-9
+
+
+def _varies_around_the_axis(params: Mapping[str, Any]) -> bool:
+    return _guiding_curve_active(params, 0.0) or any(
+        isinstance(value, str) and re.search(r"\bp\b", value) for value in params.values())
 
 
 def _any_of(values: Any) -> str:
@@ -1570,8 +1574,10 @@ def _why_ath_mouth_is_uncertain(params: Mapping[str, Any], raw: tuple[float, flo
                 + _any_of(f"{names[index]} to {math.floor(2.0 * asked[index] + 0.01) + 1}" for index in on_curve))
     touches = guided and min(abs(built[0] - raw[0]), abs(built[1] - raw[1])) < _GUIDED_MOUTH_MM
     nearly = abs(built[0] - built[1])
-    enlarged = margin is not None and max(built[0] - asked[0], built[1] - asked[1]) > 0.0
-    if not (nearly > _SAME_HALF_MM or touches or enlarged and abs(raw[0] - raw[1]) > _SAME_HALF_MM) or nearly > 2.0 * _GUIDED_MOUTH_MM:
+    # A horn that is the same all around is enlarged on its axes, by exactly as much on both.
+    enlarged = (margin is not None and max(built[0] - asked[0], built[1] - asked[1]) > 0.0
+                and _varies_around_the_axis(params))
+    if not (nearly > _SAME_HALF_MM or touches or enlarged) or nearly > 2.0 * _GUIDED_MOUTH_MM:
         return None
     corner_intervals, side_intervals = _ath_quarter_intervals(params)
     if side_intervals & 1:
