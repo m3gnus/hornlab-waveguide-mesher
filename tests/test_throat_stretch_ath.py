@@ -141,9 +141,9 @@ def test_unmeasured_rosse_rot_stretch_refused():
         parse_text_config("R-OSSE = {\nR = 200\ns1 = 1\ns2 = 0.05\n}\nRot = 10")
 
 
-def test_unmeasured_rosse_length_stretch_refused():
-    with pytest.raises(ConfigError, match="top-level Length.*unverified"):
-        parse_text_config("R-OSSE = {\nR = 200\ns1 = 1\ns2 = 0.05\n}\nLength = 180")
+def test_ath_v2026_09a_ignores_a_length_beside_a_stretched_rosse_block():
+    plain = "R-OSSE = {\nR = 200\ns1 = 1\ns2 = 0.05\n}\n"
+    assert parse_text_config(plain + "Length = 180") == parse_text_config(plain)
 
 
 def test_rot_and_prefix_with_zero_s1_remains_accepted():

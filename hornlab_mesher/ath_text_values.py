@@ -544,7 +544,9 @@ def read_ath_text_values(
         # A profile block owns the whole horn: ATH does not read these beside it, whatever they say.
         for key in (*_LONG_NAMES, "Os.k", *_PROFILE_CHOICE):
             if key in flat and not (key == "Throat.Profile" and _leading_number(flat[key]) == 1):
-                reader.drop(flat, key, f"ATH does not read {key} beside the {block} block, and this import does not either.")
+                own = f" It takes the length from the {block} block's L." if (key, block) == ("Length", "OSSE") else ""
+                reader.drop(flat, key, f"ATH does not read {key} beside the {block} block, and this import does not "
+                                       f"either.{own}")
     arc = block is None and _read_throat_profile(reader, flat)
     if block is None:
         for key in ("s1", "s2"):
