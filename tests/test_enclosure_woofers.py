@@ -86,11 +86,17 @@ def arrays(result):
             mesh.cell_data_dict['gmsh:geometrical']['triangle'])
 
 
-@pytest.mark.parametrize('case', CASES)
-@pytest.mark.parametrize('shape,recess', [('piston',0.),('piston',2.),('ath_cone',0.)])
+# The other two OSSE builds are checked where their edge density is measured, in
+# test_woofer_density_preserves_enclosure_roundovers.
+@pytest.mark.parametrize('case,shape,recess', [
+    (case, shape, recess) for shape, recess in [('piston',0.),('piston',2.),('ath_cone',0.)]
+    for case in CASES if (case, recess) != ('osse', 0.)])
 def test_formula_assembly(tmp_path, case, shape, recess):
     config = assembly_config(case, shape, recess)
-    result = build_from_config(config, tmp_path/'assembly.msh')
+    assert_formula_assembly(build_from_config(config, tmp_path/'assembly.msh'), config, case, shape, recess)
+
+
+def assert_formula_assembly(result, config, case, shape, recess):
     mesh, points, triangles, tags, surfaces = arrays(result)
     report = validate_orientation(points, triangles, tags, require_watertight=True,
                                   require_edge_consistency=True, require_positive_volume=True)
@@ -173,14 +179,13 @@ def test_horn_only_byte_identity_to_corner_fix(tmp_path, case, horn_only_base):
     from test_freeform_wall_identity import assert_mesh_and_step_bytes
     row = BASELINE['cases'][case]
     config = copy.deepcopy(row['config'])
+    assert 'woofers' not in config['enclosure']
     assert_mesh_and_step_bytes(horn_only_base, tmp_path, case, config)
-    result = build_from_config(config, tmp_path/'absent.msh')
-    assert result.mesh_path.read_bytes() == (tmp_path/'base'/'out.msh').read_bytes()
-    assert result.physical_groups == {int(k):v for k,v in row['physical_groups'].items()}
-    assert result.metadata.get('tag_namespace') == row['tag_namespace']
+    absent = json.loads((tmp_path/'current'/'result.json').read_text())
+    assert absent == {key: row[key] for key in ('physical_groups', 'tag_namespace')}
     config['enclosure']['woofers'] = []
     empty = build_from_config(config, tmp_path/'empty.msh')
-    assert empty.mesh_path.read_bytes() == result.mesh_path.read_bytes()
+    assert empty.mesh_path.read_bytes() == (tmp_path/'base'/'out.msh').read_bytes()
 
 
 @pytest.mark.parametrize('shape', ['piston','ath_cone'])
@@ -515,9 +520,7 @@ def test_asymmetric_horn_half_refused(tmp_path):
         build_from_config(config,tmp_path/'asymmetric.msh')
 
 
-@pytest.mark.parametrize('shape', ['piston', 'ath_cone'])
-def test_woofer_density_preserves_enclosure_roundovers(tmp_path, monkeypatch, shape):
-    # Review probe: identical OSSE enclosure, 18 mm edges, radii 35 and 25.
+def build_with_edge_counts(config, path):
     # Count actual edge-face elements before horn-only export folds CAD tags.
     import gmsh
     from hornlab_mesher import mesher
@@ -538,25 +541,36 @@ def test_woofer_density_preserves_enclosure_roundovers(tmp_path, monkeypatch, sh
             realized[role] = sum(len(gmsh.model.mesh.getElementsByType(2, face)[0])
                                  for face in faces)
 
-    monkeypatch.setattr(mesher, 'configure_density', capture)
-    monkeypatch.setattr(gmsh.model.mesh, 'generate', measure)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(mesher, 'configure_density', capture)
+        patch.setattr(gmsh.model.mesh, 'generate', measure)
+        result = build_from_config(config, path)
+    print(path.name, result.n_triangles, realized)
+    assert len(realized) == 2 and all(realized.values())
+    return result, realized
+
+
+@pytest.fixture(scope='module')
+def horn_only_edge_counts(tmp_path_factory):
+    config = assembly_config()
+    config['enclosure'].pop('woofers')
+    return build_with_edge_counts(config, tmp_path_factory.mktemp('density')/'horn-only.msh')[1]
+
+
+@pytest.mark.parametrize('shape', ['piston', 'ath_cone'])
+def test_woofer_density_preserves_enclosure_roundovers(tmp_path, horn_only_edge_counts, shape):
+    # Review probe: identical OSSE enclosure, 18 mm edges, radii 35 and 25.
     config = assembly_config(shape=shape)
-    without = copy.deepcopy(config)
-    without['enclosure'].pop('woofers')
-    counts = []
-    for name, recipe in [('horn-only', without), ('woofers', config)]:
-        result = build_from_config(recipe, tmp_path/(name+'.msh'))
-        counts.append(dict(realized))
-        assert all(counts[-1].values())
-        print(name, result.n_triangles, counts[-1])
+    result, realized = build_with_edge_counts(config, tmp_path/'woofers.msh')
+    assert_formula_assembly(result, config, 'osse', shape, 0.)
     # Fragmentation can change the neighboring front-panel triangulation.
     # Edge-face triangle differences must stay within the added diaphragm
     # contribution and 2% of the original edges.
     _, _, _, tags, _ = arrays(result)
     woofer_triangles = int(np.isin(tags, [tag for key, tag in result.metadata['source_tags'].items()
                                          if key != 'horn-throat']).sum())
-    for role, count in counts[0].items():
-        assert abs(counts[1][role]-count) <= min(woofer_triangles, .02*count)
+    for role, count in horn_only_edge_counts.items():
+        assert abs(realized[role]-count) <= min(woofer_triangles, .02*count)
 
 
 @pytest.mark.parametrize('change', [
