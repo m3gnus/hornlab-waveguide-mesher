@@ -142,12 +142,12 @@ def test_what_cannot_match_is_refused_by_name(text: str, message: str) -> None:
 
 GUIDE = "GCurve.Type = 1\nGCurve.Width = 300\nGCurve.AspectRatio = 0.8\nMorph.TargetShape = 1\nMorph.CornerRadius = 20\n"
 SQUARE = "Morph.TargetShape = 1\nMorph.TargetWidth = 300\nMorph.TargetHeight = 300\nMesh.CornerSegments = 6\n"
-TIE = r"Mesh\.CornerSegments leaves an odd number of points for two equal sides .* Set Mesh\.CornerSegments to 7"
+TIE = r"The corners of the mouth \(Mesh\.CornerSegments\) leave an odd number of points for two equal sides, .* Set Mesh\.CornerSegments to 7"
 
 
 @pytest.mark.parametrize("text,message", [
     (OSSE % "" + RECTANGLE + "Mesh.AngularSegments = 24\nMesh.CornerSegments = 8\n",
-     r"Mesh\.CornerSegments asks for 7 intervals .* Set Mesh\.AngularSegments to 32 or more"),
+     r"Each corner of the mouth takes 7 intervals .* Set Mesh\.AngularSegments to 32 or more"),
     (OSSE % "" + GUIDE + "Morph.TargetHeight = 260\n", r"Morph\.TargetWidth is not given, .* whether ATH takes 300 or 302 mm"),
     (OSSE % "" + GUIDE + "Morph.TargetWidth = 310\n", r"Morph\.TargetHeight is not given, .* whether ATH takes 240 or 242 mm"),
     ((OSSE % "").replace("a = 45", "a = 45 + 0.000001*cos(2*p)") + SQUARE + "Mesh.AngularSegments = 32\n", TIE),
@@ -156,6 +156,12 @@ def test_a_rectangle_ath_breaks_or_leaves_to_rounding_is_refused_at_import(text:
     with pytest.raises(ConfigError, match=message):
         parse_text_config(text)
     assert np.isfinite(_wall(parse_text_config(STAMP.format("ath-2026-09a-v4") + text))).all()
+
+
+def test_corners_with_too_few_points_come_before_a_varying_depth() -> None:
+    text = (ROSSE % "").replace("R = 180", "R = 170 - 25*cos(p-0.7)") + RECTANGLE + "Mesh.AngularSegments = 12\n"
+    with pytest.raises(ConfigError, match="Each corner of the mouth takes 5 intervals .* to 24 or more"):
+        parse_text_config(text)
 
 
 @pytest.mark.parametrize("text", [

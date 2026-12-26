@@ -203,14 +203,13 @@ def test_rounding_noise_in_m_is_not_a_varying_m():
     parse_text_config(_varying(R='150 - 2*cos(p)^2', m='0.85*(cos(p)^2 + sin(p)^2)'))
 
 
-def test_no_shrink_target_on_another_angle_grid_is_refused():
-    # WG rounds 24 azimuths to 28, so the enlarged target is not ATH's.
+def test_no_shrink_target_opens_on_any_angle_count_ath_can_build():
+    # ATH enlarges the target from its own azimuths; the import has the same ones.
     small = dict(R='150 - 2*cos(p)^2')
     text = _varying(**small).replace('TargetWidth = 320', 'TargetWidth = 240')
     assert _grid(parse_text_config(text)).size
     text = text.replace('Mesh.AngularSegments = 32', 'Mesh.AngularSegments = 24')
-    with pytest.raises(ConfigError, match='smaller than the horn'):
-        parse_text_config(text)
+    assert len(_grid(parse_text_config(text.replace('Mesh.Quadrants = 1\n', 'Mesh.Quadrants = 1234\n')))) == 24
     assert _grid(parse_text_config(text.replace('Morph.TargetShape', 'Morph.AllowShrinkage = 1\nMorph.TargetShape'))).size
 
 

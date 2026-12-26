@@ -250,7 +250,8 @@ def test_driver_adapter_derives_extension_angle_from_length():
 
 def test_load_config_accepts_ath_txt_extension(tmp_path):
     txt_path = tmp_path / "osse-simple.txt"
-    txt_path.write_text(OSSE_CFG, encoding="utf-8")
+    # ATH breaks this mouth with 12 segments: its corners take 5 intervals each.
+    txt_path.write_text(OSSE_CFG.replace("AngularSegments = 12", "AngularSegments = 24"), encoding="utf-8")
 
     config = load_config(txt_path)
     params, formula, mode = build_geometry_params(config)

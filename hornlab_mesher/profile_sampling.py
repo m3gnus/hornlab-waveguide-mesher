@@ -1466,16 +1466,6 @@ def validate_ath_rosse_rectangle_import(params: Mapping[str, Any]) -> None:
     z = np.asarray(grid["inner_grid"], dtype=np.float64)[..., 2]
     if _depth_is_constant(z.max(axis=1)):
         return
-    # ATH enlarges a no-shrink target from the deficit at its own azimuths, so
-    # the result is only ATH's when both grids have the same ones.
-    authored = [eval_param(params.get(key), 0.0, 0.0) / 2.0 for key in ("morphWidth", "morphHeight")]
-    if (len(grid["angle_list"]) != int(eval_param(params.get("angularSegments"), 0.0, 0.0))
-            and any(half > size + 1.0e-9 for half, size in zip(grid.get("morph_half_dimensions", ()), authored) if size > 0.0)):
-        raise _rosse_rectangle_refusal(
-            "Its depth changes around the mouth, and “Morph.TargetWidth” or “Morph.TargetHeight” is smaller than the "
-            "horn, where a match with ATH has not been shown for this “Mesh.AngularSegments”.",
-            "Set “Morph.AllowShrinkage” to 1, enlarge the target, or set “Mesh.AngularSegments” to 32 or 48, "
-            "then try again.")
     fixed = ath_morph_fixed_part(params, 0.0)
     factor = float(params.get("athAxialScale", 1.0))
     starts = set()
@@ -1540,8 +1530,8 @@ def _hangs_on_rounding(params: Mapping[str, Any], raw: tuple[float, float],
         return None
     corner = _ath_corner_intervals(params)
     if _morph_quadrant_budget(params, _sampling_angular_segments(params)) - corner & 1:
-        return ("Mesh.CornerSegments leaves an odd number of points for two equal sides of the mouth, and a rounding error "
-                f"decides which side ATH gives the extra one. Set Mesh.CornerSegments to {corner + 2}, or make "
+        return ("The corners of the mouth (Mesh.CornerSegments) leave an odd number of points for two equal sides, and a "
+                f"rounding error decides which side ATH gives the extra one. Set Mesh.CornerSegments to {corner + 2}, or make "
                 "Morph.TargetWidth and Morph.TargetHeight differ")
     return None
 
@@ -1550,8 +1540,21 @@ def _ath_corner_intervals(params: Mapping[str, Any]) -> int:
     return max(3, int(round(eval_param(params.get("cornerSegments"), 0.0, 0.0))) - 1)
 
 
+def validate_ath_corner_points_import(params: Mapping[str, Any]) -> None:
+    """Refuse, at import, a rectangle whose corners take more points than a quarter of the mouth has."""
+
+    if _morph_target_shape(params, 0.0) != 1:
+        return
+    corner_points = _ath_corner_intervals(params)
+    if _morph_quadrant_budget(params, _sampling_angular_segments(params)) < corner_points:
+        raise ath_refusal(
+            f"Each corner of the mouth takes {corner_points} intervals (Mesh.CornerSegments), but Mesh.AngularSegments leaves "
+            "fewer for a quarter of the mouth. ATH then writes a broken mouth. "
+            f"Set Mesh.AngularSegments to {8 * math.ceil(corner_points / 2)} or more")
+
+
 def validate_ath_rectangle_import(params: Mapping[str, Any]) -> None:
-    """Refuse, at import, a mouth rectangle that ATH breaks or leaves to a rounding error.
+    """Refuse, at import, a mouth rectangle that ATH leaves to a rounding error.
 
     Also refuses a corner that does not fit the size ATH takes from a small
     mouth. A size that the file gives is judged on the text.
@@ -1559,12 +1562,6 @@ def validate_ath_rectangle_import(params: Mapping[str, Any]) -> None:
 
     if _morph_target_shape(params, 0.0) != 1:
         return
-    corner_points = _ath_corner_intervals(params)
-    if _morph_quadrant_budget(params, _sampling_angular_segments(params)) < corner_points:
-        raise ath_refusal(
-            f"Mesh.CornerSegments asks for {corner_points} intervals on each corner, but Mesh.AngularSegments leaves fewer "
-            "for a quarter of the mouth. ATH then writes a broken mouth. "
-            f"Set Mesh.AngularSegments to {8 * math.ceil(corner_points / 2)} or more")
     chance: list[str] = []
     try:
         grid = build_point_grid_arrays({**params, "wallThickness": 0.0, "scale": 1.0, "rot": 0.0, "quadrants": 1234,
