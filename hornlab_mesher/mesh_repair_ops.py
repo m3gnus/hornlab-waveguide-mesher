@@ -53,13 +53,22 @@ def _is_needle(corners: np.ndarray, min_quality: float) -> bool:
     return bool(removed)
 
 
+def _vertex_rows(triangles: np.ndarray) -> dict[int, set[int]]:
+    """Index the incident triangle rows so each repair only visits its neighbours."""
+    rows_of: dict[int, set[int]] = {}
+    for index, row in enumerate(triangles.tolist()):
+        for vertex in row:
+            rows_of.setdefault(vertex, set()).add(index)
+    return rows_of
+
+
 def _flip_needles(
     points: np.ndarray,
     triangles: np.ndarray,
     tags: np.ndarray,
     *,
     min_quality: float,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, dict[int, set[int]]]:
     """Flip the long edge of each needle into its neighbour.
 
     Deleting a needle A-B-C, with C almost on the long edge A-B, opens a hole:
@@ -77,6 +86,8 @@ def _flip_needles(
     )
     triangles, tags = triangles[distinct].copy(), tags[distinct].copy()
 
+    rows_of: dict[int, set[int]] = {}
+
     def normal(row):
         p, q, r = points[row]
         return np.cross(q - p, r - p)
@@ -85,6 +96,10 @@ def _flip_needles(
         _, kept, removed = _remove_degenerate_triangles(
             points, triangles, np.arange(len(triangles)), min_quality=min_quality
         )
+        if not removed:
+            return triangles, tags, rows_of
+        if not rows_of:
+            rows_of = _vertex_rows(triangles)
         flips = 0
         for needle in np.setdiff1d(np.arange(len(triangles)), kept).tolist():
             corners = triangles[needle]
@@ -95,13 +110,12 @@ def _flip_needles(
                 (np.roll(corners, -k).tolist() for k in range(3)),
                 key=lambda t: float(np.sum((points[t[1]] - points[t[0]]) ** 2)),
             )
-            across = np.flatnonzero(
-                (triangles == a).any(axis=1) & (triangles == b).any(axis=1)
-            )
-            across = across[across != needle]
-            if len(across) != 1 or c in triangles[across[0]]:
+            across = (rows_of[a] & rows_of[b]) - {needle}
+            if len(across) != 1:
                 continue
-            other = int(across[0])
+            other = across.pop()
+            if c in triangles[other]:
+                continue
             row = triangles[other].copy()
             # A needle's own normal is no guide to which way the surface faces;
             # a later pass can use this neighbour once it has been flipped.
@@ -111,6 +125,14 @@ def _flip_needles(
             facing = normal(row)
             if any(normal(half) @ facing <= 0.0 for half in halves):
                 continue
+            # The first half loses a and gains the opposite vertex. The
+            # second loses b and gains c. Keep the index live for chains.
+            rows_of[a].remove(needle)
+            rows_of[b].remove(other)
+            rows_of[c].add(other)
+            for vertex in row.tolist():
+                if vertex not in (a, b):
+                    rows_of[vertex].add(needle)
             triangles[needle], triangles[other] = halves
             tags[needle] = tags[other]
             flips += 1
@@ -119,7 +141,7 @@ def _flip_needles(
             points, triangles, np.arange(len(triangles)), min_quality=min_quality
         )[2]
         if not flips or not remaining or remaining >= removed:
-            return triangles, tags
+            return triangles, tags, rows_of
 
 
 def _collapse_needles(
@@ -128,6 +150,7 @@ def _collapse_needles(
     tags: np.ndarray,
     *,
     min_quality: float,
+    rows_of: dict[int, set[int]] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Merge the two ends of the shortest edge of each needle no flip repaired.
 
@@ -141,10 +164,9 @@ def _collapse_needles(
     triangles, tags = triangles.copy(), tags.copy()
     moved_to = np.arange(len(points))
     alive = np.ones(len(triangles), dtype=bool)
-    rows_of: dict[int, set[int]] = {}
-    for index, row in enumerate(triangles.tolist()):
-        for vertex in row:
-            rows_of.setdefault(vertex, set()).add(index)
+    if not rows_of:
+        rows_of = _vertex_rows(triangles)
+    moves: list[tuple[int, int]] = []
 
     def line_neighbours(vertex):
         """Vertices joined to this one by a border or tag line, or None if unsafe."""
@@ -231,9 +253,13 @@ def _collapse_needles(
                 for index in rows_of.pop(gone):
                     triangles[index][triangles[index] == gone] = kept
                     rows_of[kept].add(index)
-                moved_to[moved_to == gone] = kept
+                moves.append((gone, kept))
                 progress = True
                 break
+    # Resolve chains in reverse order, once per merge instead of scanning
+    # every mesh vertex for every merge.
+    for gone, kept in reversed(moves):
+        moved_to[gone] = moved_to[kept]
     return triangles[alive], tags[alive], moved_to
 
 
@@ -323,34 +349,35 @@ def _remove_degenerate_triangles_closed(
         return kept, kept_tags, removed
     free = _edge_keys(triangles, uses="free")
     shared = _edge_keys(triangles, uses="shared")
-    flipped, flipped_tags = _flip_needles(
+    flipped, flipped_tags, rows_of = _flip_needles(
         points, triangles, tags, min_quality=min_quality
     )
-    closed, closed_tags, closed_removed = _remove_degenerate_triangles(
+    closed, closed_tags, _ = _remove_degenerate_triangles(
         points, flipped, flipped_tags, min_quality=min_quality
     )
     still_open = len(_edge_keys(closed, uses="free") - free)
     if still_open:
         merged, merged_tags, moved_to = _collapse_needles(
-            points, flipped, flipped_tags, min_quality=min_quality
+            points, flipped, flipped_tags, min_quality=min_quality, rows_of=rows_of
         )
         # A merge can bring a neighbour within reach of a flip.
-        merged, merged_tags = _flip_needles(
+        del rows_of
+        merged, merged_tags, _ = _flip_needles(
             points, merged, merged_tags, min_quality=min_quality
         )
-        merged, merged_tags, merged_removed = _remove_degenerate_triangles(
+        merged, merged_tags, _ = _remove_degenerate_triangles(
             points, merged, merged_tags, min_quality=min_quality
         )
         border = _moved_edges(free, moved_to)
         if len(_edge_keys(merged, uses="free") - border) < still_open:
             closed, closed_tags = merged, merged_tags
-            closed_removed, free = merged_removed, border
+            free = border
             shared = _moved_edges(shared, moved_to)
     if len(_edge_keys(closed, uses="free") - free) >= len(opened) or (
         _edge_keys(closed, uses="shared") - shared
     ):
         return kept, kept_tags, removed
-    return closed, closed_tags, closed_removed
+    return closed, closed_tags, len(triangles) - len(closed)
 
 
 _WELD_FORWARD_NEIGHBOR_OFFSETS = tuple(

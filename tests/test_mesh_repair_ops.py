@@ -107,9 +107,10 @@ def test_closed_removal_matches_the_plain_one_when_no_edge_opens():
 
 
 def _closed_removal(points, triangles, tags):
-    kept, kept_tags, _ = mesh_repair_ops._remove_degenerate_triangles_closed(
+    kept, kept_tags, removed = mesh_repair_ops._remove_degenerate_triangles_closed(
         points, triangles, tags, min_quality=1e-4
     )
+    assert removed == len(triangles) - len(kept)
     return kept, kept_tags, mesh_repair._edge_direction_stats(kept)
 
 
