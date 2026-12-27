@@ -74,6 +74,10 @@ class WallCrossingError(MesherError):
     thinner_wall_advice = ""
 
 
+class _BaffleSeamCrossesMouth(Exception):
+    """The mesh is incomplete and the half box's seam runs through its mouth."""
+
+
 class _DensityEstimateReady(Exception):
     """Stop the shared build after density configuration, before generation."""
 
@@ -285,6 +289,33 @@ def build_mesh_with_info(
     would reject a large part of the existing library on the day it landed.
     """
 
+    def build(candidate: HornGeometry) -> tuple[Path, MeshInfo]:
+        return _build_mesh_with_info(
+            candidate, density, output_path, scale_to_metres, quality_gate,
+            measure_profile_deviation=measure_profile_deviation,
+            surface_deviation_triangle_budget=surface_deviation_triangle_budget,
+            after_density=after_density,
+        )
+
+    try:
+        return build(geometry)
+    except _BaffleSeamCrossesMouth:
+        return build(replace(
+            geometry, enclosure=replace(geometry.enclosure, divide_at_origin=True),
+        ))
+
+
+def _build_mesh_with_info(
+    geometry: HornGeometry,
+    density: MeshDensity | str | Path | None,
+    output_path: str | Path | None,
+    scale_to_metres: bool,
+    quality_gate: str,
+    *,
+    measure_profile_deviation: bool,
+    surface_deviation_triangle_budget: int,
+    after_density: Callable[[BuiltGeometry], None] | None,
+) -> tuple[Path, MeshInfo]:
     if quality_gate not in ("report", "strict"):
         raise MesherError(
             f"quality_gate must be 'report' or 'strict', got {quality_gate!r}"
@@ -474,7 +505,12 @@ def build_mesh_with_info(
             # but an output write must never retry with different geometry.
             fitting = False
             # A refusal here is final: another surface fit would change the wall.
-            built.metadata.update(require_complete_surface_mesh(gmsh))
+            try:
+                built.metadata.update(require_complete_surface_mesh(gmsh))
+            except UserRefusal as exc:
+                if (built.enclosure_bounds or {}).get("seam_crosses_mouth"):
+                    raise _BaffleSeamCrossesMouth from exc
+                raise
             from .tessellation import observe_surface_deviation
             if controls is not None:
                 # The native owner already certifies every curved branch facet;
@@ -589,7 +625,7 @@ def build_mesh_with_info(
             info = replace(info, path=out_path)
             build_succeeded = True
             return out_path, info
-        except (ConfigError, _DensityEstimateReady):
+        except (ConfigError, _BaffleSeamCrossesMouth, _DensityEstimateReady):
             # Configuration refusals are actionable ValueErrors for callers
             # (including preview/solve HTTP handlers), not OCC build failures.
             raise

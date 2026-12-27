@@ -363,8 +363,9 @@ def test_the_throat_boundary_curve_reproduces_the_patch_edge():
 def test_sample_patch_boundary_matches_occ(surface_fit, station_index, n_columns):
     """Both axial ends follow the actual wall edge, including its fit bias."""
     gmsh = pytest.importorskip("gmsh")
-    from hornlab_mesher.builders._occ import add_bspline_patch, sample_patch_boundary
-    from hornlab_mesher.builders.enclosure import _boundary_curves_at_z_extreme
+    from hornlab_mesher.builders._occ import (
+        add_bspline_patch, extreme_boundary_loop_curves, sample_patch_boundary,
+    )
 
     grid = _revolved_grid(n_phi=32, n_len=9)
     # Distort angular spacing differently on each axial ring. This detects a
@@ -383,8 +384,8 @@ def test_sample_patch_boundary_matches_occ(surface_fit, station_index, n_columns
             v_params=grid_v_parameters(grid),
         )
         gmsh.model.occ.synchronize()
-        edges = _boundary_curves_at_z_extreme(
-            [(2, surface)], want_min_z=(station_index == 0),
+        edges = extreme_boundary_loop_curves(
+            [(2, surface)], use_min=(station_index == 0),
         )
         assert len(edges) == 1
         lower, upper = gmsh.model.getParametrizationBounds(1, edges[0])

@@ -1,0 +1,176 @@
+"""An enclosure shares the whole mouth edge, also when one side ends further back."""
+import meshio
+import numpy as np
+import pytest
+from test_point_grid_contract import _boundary_edges, _triangles_and_tags
+
+from hornlab_mesher.config_builder import build_from_config, resolve_enclosure_bounds, resolve_geometry
+from hornlab_mesher.config_parser import parse_text_config
+from hornlab_mesher.errors import ConfigError
+from hornlab_mesher.shell_facets import CrossingIndex
+
+
+def _config(length="120-20*cos(p)", quadrants="1234", *, angle=45, margins=(25, 25, 25, 25), edge=10, edge_type=1):
+    left, top, right, bottom = margins
+    return {
+        "formula": "OSSE", "mode": "enclosure",
+        "profile": {"L": length, "r0": 12.7, "a0": 10, "a": angle, "k": 1.5, "s": 0.9, "n": 4, "q": 0.99},
+        "enclosure": {"depth": 180, "edge": edge, "edge_type": edge_type, "space_l": left, "space_t": top,
+                      "space_r": right, "space_b": bottom},
+        # An edge shorter than the mesh size is left out, so the mesh must be finer than the edge.
+        "mesh": {"angularSegments": 32, "lengthSegments": 20, "throatResolution": 8, "mouthResolution": 14,
+                 "rearResolution": 30, "quadrants": quadrants},
+    }
+
+
+def _build(config, path):
+    mesh = meshio.read(build_from_config(config, path / "box.msh").mesh_path)
+    triangles, tags = _triangles_and_tags(mesh)
+    return mesh.points * 1000, triangles, tags
+
+
+def _assert_closed(points, triangles, cut_axes=()):
+    boundary = _boundary_edges(triangles)
+    assert bool(boundary) is bool(cut_axes)
+    for a, b in boundary:
+        assert any(abs(points[a, axis]) < 1e-4 and abs(points[b, axis]) < 1e-4 for axis in cut_axes)
+    edges = np.sort(np.vstack([triangles[:, [0, 1]], triangles[:, [1, 2]], triangles[:, [2, 0]]]), axis=1)
+    assert np.unique(edges, axis=0, return_counts=True)[1].max() <= 2
+
+
+@pytest.mark.parametrize("length", ["120-20*cos(p)", "120-20*cos(p)-10*sin(p)", "120-3*cos(p)"])
+@pytest.mark.parametrize("edge,edge_type", [(10, 1), (10, 2), (0, 1)], ids=["round", "cut", "sharp"])
+def test_box_closes_on_an_uneven_mouth(tmp_path, length, edge, edge_type):
+    config = _config(length, edge=edge, edge_type=edge_type)
+    points, triangles, _ = _build(config, tmp_path)
+    _assert_closed(points, triangles)
+    bounds = resolve_enclosure_bounds(config, warn_prefix=None)
+    low, high = points.min(axis=0), points.max(axis=0)
+    assert low == pytest.approx([bounds["bx0"], bounds["by0"], bounds["z_back"]], abs=1e-3)
+    assert high[:2] == pytest.approx([bounds["bx1"], bounds["by1"]], abs=1e-3)
+    side = points[points[:, 0] > bounds["bx1"] - 1e-3]
+    assert side[:, 2].max() == pytest.approx(bounds["z_front"] - edge, abs=1e-3)  # the edge itself is built
+    assert 0 <= high[2] - bounds["z_front"] < 0.5  # the filled front may bulge a little between its curves
+
+
+@pytest.mark.parametrize("length,quadrants,axis", [
+    ("120-20*cos(p)", "12", 1), ("120-20*sin(p)", "14", 0),
+    ("120-60*cos(p)", "12", 1), ("120-60*sin(p)", "14", 0),
+])
+def test_half_model_is_open_on_its_cut_only(tmp_path, length, quadrants, axis):
+    points, triangles, _ = _build(_config(length, quadrants), tmp_path)
+    _assert_closed(points, triangles, (axis,))
+
+
+@pytest.mark.parametrize("quadrants,trig,axis", [("12", "cos", 1), ("14", "sin", 0)])
+def test_half_model_of_a_flat_lopsided_mouth(tmp_path, quadrants, trig, axis):
+    """The front seam used to cross such a mouth, which left a sector without triangles."""
+    points, triangles, _ = _build(_config("120", quadrants, angle=f"45-25*{trig}(p)"), tmp_path)
+    _assert_closed(points, triangles, (axis,))
+
+
+def test_front_leaves_the_horn_free(tmp_path):
+    """The slanting front meets the wall at the mouth and nowhere else."""
+    config = _config("120-20*cos(p)-10*sin(p)")
+    grid = np.asarray(resolve_geometry(config).geometry.inner_points)[:, :-1]
+    points, triangles, _ = _build(config, tmp_path)
+    bounds = resolve_enclosure_bounds(config, warn_prefix=None)
+    corners = points[triangles]
+    radius = np.linalg.norm(corners.mean(axis=1)[:, :2], axis=1)
+    normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    front = (corners[:, :, 2].min(axis=1) > bounds["z_back"] + 60) & (radius > np.linalg.norm(grid[:, -1, :2], axis=1).max()) & (np.abs(normal[:, 2]) > 0.2 * np.linalg.norm(normal, axis=1))
+    assert front.sum() > 20
+    wall = np.arange(grid.shape[0] * grid.shape[1]).reshape(grid.shape[:2])
+    wall = np.concatenate([wall, wall[:1]])
+    a, b, c, d = wall[:-1, :-1], wall[1:, :-1], wall[1:, 1:], wall[:-1, 1:]
+    facets = grid.reshape(-1, 3)[np.concatenate([np.stack([a, b, c], -1), np.stack([a, c, d], -1)]).reshape(-1, 3)]
+    assert not CrossingIndex(facets).hits(corners[front])
+
+
+@pytest.mark.parametrize("quadrants,trig,axis", [("12", "cos", 1), ("14", "sin", 0)])
+def test_half_model_whose_mouth_barely_reaches_past_the_seam(tmp_path, quadrants, trig, axis):
+    config = _config("120", quadrants, angle=f"45-15*{trig}(p)", edge=18)
+    config["mesh"]["rearResolution"] = 25
+    points, triangles, _ = _build(config, tmp_path)
+    _assert_closed(points, triangles, (axis,))
+
+
+def _ath_text(length, quadrants, box="", *, fresh=True):
+    marker = "" if fresh else "; Waveguide Generator geometry-interpretation: ath-2026-09a-v5\n"
+    return (f"{marker}OSSE = {{\nL = {length}\nr0 = 12.7\na0 = 10\na = 45\nk = 1.5\ns = 0.9\nn = 4\nq = 0.99\n}}\n"
+            f"Mesh.Enclosure = {{\nEdgeRadius = 5\nEdgeType = 1\nSpacing = 30,30,30,30\n{box}}}\n"
+            "Mesh.AngularSegments = 32\nMesh.LengthSegments = 20\nMesh.ThroatResolution = 8\n"
+            f"Mesh.MouthResolution = 30\nMesh.RearResolution = 40\nABEC.SimType = 2\nMesh.Quadrants = {quadrants}\n")
+
+
+# Box corners in the .geo files that ATH V2026-09a writes for these texts.
+_ATH_BOXES = [
+    ("120-20*cos(p)", "1234", [-239.0, -212.0, -100.0], [180.0, 212.0, 100.0]),
+    ("120-20*cos(p)", "12", [-239.0, 0.0, -100.0], [180.0, 212.0, 100.0]),
+    ("120-20*sin(p)", "14", [0.0, -239.0, -100.0], [212.0, 180.0, 120.0]),
+    ("120-12*sin(p)", "1234", [-209.0, -227.0, -100.0], [209.0, 192.0, 120.0]),
+    ("120+35*cos(p)-15*sin(p)", "1234", [-160.0, -238.0, -100.0], [262.0, 195.0, 155.0]),
+    ("120+20*cos(3*p)", "1234", [-185.0, -222.0, -100.0], [239.0, 222.0, 140.0]),
+    ("120-20*sin(p)^2", "1", [0.0, 0.0, -100.0], [209.0, 180.0, np.float64(120.0)]),
+]
+
+
+@pytest.mark.parametrize("length,quadrants,low,high", _ATH_BOXES)
+def test_new_import_gets_the_box_of_ath(length, quadrants, low, high):
+    config = parse_text_config(_ath_text(length, quadrants))
+    bounds = resolve_enclosure_bounds(config, warn_prefix=None)
+    assert [bounds["bx0"], bounds["by0"], bounds["z_back"]] == pytest.approx(low, abs=1e-6)
+    assert [bounds["bx1"], bounds["by1"], bounds["z_front"]] == pytest.approx(high, abs=1e-6)
+
+
+def test_new_import_with_a_mouth_past_its_front_is_closed(tmp_path):
+    config = parse_text_config(_ath_text("120-20*cos(p)", "1234"))
+    points, triangles, _ = _build(config, tmp_path)
+    _assert_closed(points, triangles)
+    assert points[:, 2].max() == pytest.approx(140, abs=0.1)
+
+
+def test_saved_design_keeps_its_box():
+    """Only a new import follows ATH; a stored text keeps the most forward point as its front."""
+    config = parse_text_config(_ath_text("120-20*cos(p)", "1234", "Depth = 240\n", fresh=False))
+    assert "front_at_first_profile" not in config["enclosure"]
+    assert resolve_enclosure_bounds(config, warn_prefix=None)["z_front"] == pytest.approx(140)
+
+
+def test_even_mouth_needs_no_correction():
+    config = parse_text_config(_ath_text("120", "1234"))
+    assert "front_at_first_profile" not in config["enclosure"]
+    assert [config["enclosure"][f"space_{side}_mm"] for side in "ltrb"] == [30, 30, 30, 30]
+
+
+def test_saved_import_keeps_the_front_of_ath():
+    text = _ath_text("120-20*cos(p)", "1234", "Depth = 200\nFrontAtFirstProfile = 1\n", fresh=False)
+    config = parse_text_config(text)
+    assert config["enclosure"]["front_at_first_profile"] is True
+    bounds = resolve_enclosure_bounds(config, warn_prefix=None)
+    assert (bounds["z_back"], bounds["z_front"]) == pytest.approx((-100, 100))
+
+
+def test_front_setting_of_a_saved_import_is_unknown_in_an_ath_file():
+    with pytest.raises(ConfigError, match="FrontAtFirstProfile"):
+        parse_text_config(_ath_text("120-20*cos(p)", "1234", "FrontAtFirstProfile = 1\n"))
+
+
+def test_both_sides_of_a_cut_get_the_same_correction():
+    """The mirrored side has no box face here, but a caller may build the whole horn from this config."""
+    half = parse_text_config(_ath_text("120-12*sin(p)", "14"))["enclosure"]
+    whole = parse_text_config(_ath_text("120-12*sin(p)", "1234"))["enclosure"]
+    assert half == whole
+    assert half["space_l_mm"] == half["space_r_mm"] == 29
+
+
+@pytest.mark.parametrize("length,box,back,front", [
+    ("120-20*cos(p)", "", -100, 100), ("120-12*sin(p)", "", -100, 120), ("120-12*sin(p)", "Depth = 200\n", -80, 120)])
+@pytest.mark.parametrize("quadrants", ["1", "12", "14", "1234"])
+def test_front_and_back_of_ath_do_not_depend_on_the_built_part(length, box, back, front, quadrants):
+    """Also where the named part, taken alone, looks as if its first profile were the furthest."""
+    config = parse_text_config(_ath_text(length, quadrants, box))
+    for part in (quadrants, 1234):
+        built = {**config, "mesh": {**config["mesh"], "quadrants": part}}
+        bounds = resolve_enclosure_bounds(built, warn_prefix=None)
+        assert (bounds["z_back"], bounds["z_front"]) == pytest.approx((back, front), abs=1e-6)

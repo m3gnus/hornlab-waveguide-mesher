@@ -5,6 +5,7 @@ from .errors import ConfigError, UserRefusal, ath_refusal
 import ast
 import json
 import logging
+import math
 import re
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -301,6 +302,8 @@ _ENCLOSURE_KEY_MAP: tuple[tuple[str, str], ...] = (
     ("FrontResolution", "enc_front_resolution"),
     ("BackResolution", "enc_back_resolution"),
 )
+# Mesh.Enclosure item of a saved import: the front stands at the first profile.
+SAVED_FRONT_KEY = "FrontAtFirstProfile"
 _ENCLOSURE_KEYS = frozenset({src for src, _dst in _ENCLOSURE_KEY_MAP} | {"Spacing"} | ATH_ENCLOSURE_LF_KEYS)
 _SOURCE_KEY_MAP: tuple[tuple[str, str], ...] = (
     ("Shape", "sourceShape"),
@@ -786,6 +789,70 @@ def _warn_ignored_ath_keys(
         )
 
 
+_ATH_BOX_SIDES = (("space_r_mm", 0, 1.0), ("space_t_mm", 1, 1.0), ("space_l_mm", 0, -1.0), ("space_b_mm", 1, -1.0))
+
+
+def _match_ath_enclosure(config: dict[str, Any], *, whole_mm: bool) -> None:
+    """Give a new import the box that ATH V2026-09a builds on an uneven mouth.
+
+    Front: ATH takes the end of its first profile (p = 0), whichever
+    ``Mesh.Quadrants`` is set, and not the most forward point.
+    Sides: ATH measures the whole horn, also when it builds a part of it, and
+    looks only at its own ``Mesh.AngularSegments`` places. Rounded up to whole
+    mm, the finer grid here can end 1 mm further out; the margin takes up the
+    difference.
+    Both are judged on the whole horn: a caller may build another part of it
+    than the file names. An even mouth needs neither, so its config stays as it was.
+    """
+    from .builders.enclosure import _round_extent_outward_mm, first_profile_end_z
+    from .config_builder import resolve_geometry
+
+    geometry = None
+    for quadrants in (1234, config["mesh"].get("quadrants", 1234)):
+        try:
+            geometry = resolve_geometry({**config, "mesh": {**config["mesh"], "quadrants": quadrants}}).geometry
+            break
+        except (ArithmeticError, ValueError):
+            continue  # the build reports it
+    if getattr(geometry, "enclosure", None) is None:
+        return
+    mouth = geometry.inner_points[:, -1, :]
+    if float(mouth[:, 2].max()) - first_profile_end_z(geometry.inner_points) > 1.0e-6:
+        config["enclosure"]["front_at_first_profile"] = True
+    places = _ath_mouth_places(config) if whole_mm and not (config.get("morph") or {}).get("morphTarget") else None
+    if places is None:
+        return
+    planes = () if geometry.closed else geometry.symmetry_planes
+    for name, axis, sign in _ATH_BOX_SIDES:
+        # Behind a cut stands the mirror image of the part that is built.
+        side = 1.0 if "xy"[axis] in planes else sign
+        built = float((side * mouth[:, axis]).max())
+        seen = _round_extent_outward_mm(float((sign * places[:, axis]).max()))
+        change = seen - _round_extent_outward_mm(built)
+        margin = float(getattr(geometry.enclosure, name))
+        # The wall here keeps its own outline: leave it a front to end on.
+        if change and seen + margin - built >= 1.0:
+            config["enclosure"][name] = margin + change
+
+
+def _ath_mouth_places(config: Mapping[str, Any]) -> np.ndarray | None:
+    """The mouth edge of the whole horn at the places around it where ATH looks."""
+    from .config_builder import build_geometry_params
+    from .profile_sampling import build_point_grid_arrays
+
+    mesh = config["mesh"]
+    count = mesh.get("angularSegments") or mesh.get("angular_segments") or 64
+    try:
+        count = 8 * math.ceil(max(int(count), 8) / 8)
+        params = build_geometry_params({**config, "mesh": {**config["mesh"], "quadrants": 1234}})[0]
+        angles = (np.arange(count) * 2.0 * np.pi / count).tolist()
+        grid = build_point_grid_arrays({**params, "_acoustic_mouth_angles": angles})["inner_grid"]
+    except (ArithmeticError, ValueError, KeyError):
+        return None
+    mouth = np.asarray(grid, dtype=float)[:, -1, :2]
+    return mouth if len(mouth) == count and np.isfinite(mouth).all() else None
+
+
 def parse_text_config(content: str) -> dict[str, Any]:
     """Parse the text `.cfg` shape used by imported waveguide configs."""
     content = content.removeprefix("\ufeff")
@@ -1239,8 +1306,17 @@ def parse_text_config(content: str) -> dict[str, Any]:
 
     enc_items = {**prefixed("Mesh.Enclosure."), **blocks.get("Mesh.Enclosure", {})}
     enclosure: dict[str, Any] = {}
+    # Written by the application into a saved import; ATH has no such setting,
+    # so in a new file it stays an unknown key.
+    saved_front = None
+    if saved_geometry_version is not None and SAVED_FRONT_KEY in enc_items:
+        saved_front = enc_items.pop(SAVED_FRONT_KEY)
+        blocks.get("Mesh.Enclosure", {}).pop(SAVED_FRONT_KEY, None)
+        flat.pop("Mesh.Enclosure." + SAVED_FRONT_KEY, None)
     if enc_items:
         enclosure = mapped(enc_items, _ENCLOSURE_KEY_MAP)
+        if saved_front is not None and _ath_bool(saved_front):
+            enclosure["front_at_first_profile"] = True
         if "Dim" in enc_items:
             enclosure["dim_mm"] = ath_enclosure_dim(enc_items["Dim"])
         spacing = enc_items.get("Spacing")
@@ -1430,6 +1506,7 @@ def parse_text_config(content: str) -> dict[str, Any]:
     if sized_box or default_box:
         from copy import deepcopy
         from .config_builder import resolve_geometry
+        from .builders.enclosure import first_profile_end_z
         from .enclosure_woofers import mouth_y_edges, resolve_woofer_placements
         probe = deepcopy(config)
         probe["mesh"]["quadrants"] = 1234
@@ -1452,7 +1529,7 @@ def parse_text_config(content: str) -> dict[str, Any]:
                 # The front is at the mouth of the part that is built, which
                 # on an uneven horn is not the farthest point of the whole.
                 built = resolve_geometry({**probe, "mesh": {**probe["mesh"], "quadrants": config["mesh"]["quadrants"]}}).geometry
-            depth = float(built.inner_points[:, -1, 2].max() - first + 100)
+            depth = float((first_profile_end_z(built.inner_points) if fresh_import else built.inner_points[:, -1, 2].max()) - first + 100)
             if not sized_box and not 0 < depth < float("inf"):
                 raise ValueError(f"the default enclosure depth is {depth:g} mm")
         except (ValueError, ArithmeticError) as exc:
@@ -1473,6 +1550,8 @@ def parse_text_config(content: str) -> dict[str, Any]:
                 row["radiator_id"] = "ath-lf-" + row["ath"]["key"]
                 row["drive"] = {"kind": "prescribed" if row["ath"].get("weight", 0) != 0 else "rigid"}
             enclosure["woofers"] = resolve_woofer_placements(lf_rows, mouth_bottom_mm=bottom, mouth_top_mm=top)
+    if fresh_import and enclosure:
+        _match_ath_enclosure(config, whole_mm="Dim" not in enc_items)
     if source:
         config["source"] = source
     if active or trunc is not None:

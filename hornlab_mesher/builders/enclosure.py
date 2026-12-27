@@ -123,6 +123,15 @@ def _front_baffle_rings(
     return rings
 
 
+def first_profile_end_z(
+    inner_points: NDArray[np.float64], y_origin_offset_mm: float = 0.0,
+) -> float:
+    """Axial position of the mouth edge at p = 0, straight to the right."""
+    mouth = np.asarray(inner_points, dtype=np.float64)[:, -1, :]
+    angle = np.arctan2(mouth[:, 1] - float(y_origin_offset_mm), mouth[:, 0])
+    return float(mouth[int(np.argmin(np.abs(angle))), 2])
+
+
 def enclosure_box_bounds(
     inner_points: NDArray[np.float64],
     enclosure: HornEnclosure,
@@ -348,6 +357,8 @@ def measure_enclosure_box_bounds(
     y_min = float(mouth_pts[:, 1].min())
     y_max = float(mouth_pts[:, 1].max())
     z_front = float(mouth_pts[:, 2].max())
+    if enclosure.front_at_first_profile:
+        z_front = first_profile_end_z(inner_points, off)
 
     z_throat = float(np.min(inner_points[:, 0, 2]))
     horn_length = z_front - z_throat
@@ -561,6 +572,7 @@ def _reject_front_baffle_wall_intersections(
     *,
     closed: bool,
     tolerance: float = 1.0e-6,
+    z_front: float | None = None,
 ) -> None:
     points = np.asarray(inner_points, dtype=np.float64)
     if points.ndim != 3 or points.shape[2] != 3 or points.shape[1] < 3:
@@ -568,7 +580,8 @@ def _reject_front_baffle_wall_intersections(
 
     mouth_pts = points[:, -1, :]
     mouth_xy = np.asarray(mouth_pts[:, :2], dtype=np.float64)
-    z_front = float(mouth_pts[:, 2].max())
+    if z_front is None:
+        z_front = float(mouth_pts[:, 2].max())
     for meridian_idx in range(points.shape[0]):
         # Exclude the terminal segment to the mouth ring itself; that segment is
         # meant to attach to the annular baffle opening.
@@ -993,40 +1006,6 @@ def _add_ruled_section(loop_a: int, loop_b: int) -> list[tuple[int, int]]:
     )
 
 
-def _boundary_curves_at_z_extreme(
-    dimtags: list[tuple[int, int]], *, want_min_z: bool
-) -> list[int]:
-    """Return exterior boundary curves at the min or max z extreme of ``dimtags``.
-
-    Requires a prior ``occ.synchronize()``. Internal seam edges (shared by two
-    surfaces) are excluded via ``combined=True``.
-    """
-
-    gmsh = require_gmsh()
-    boundary = gmsh.model.getBoundary(dimtags, oriented=False, combined=True)
-    curve_tags = [int(abs(tag)) for dim, tag in boundary if int(dim) == 1]
-    if not curve_tags:
-        return []
-
-    z_mid_map: dict[int, float] = {}
-    z_extreme = float("inf") if want_min_z else float("-inf")
-    for ctag in curve_tags:
-        _, _, z0, _, _, z1 = gmsh.model.getBoundingBox(1, ctag)
-        z_mid = 0.5 * (float(z0) + float(z1))
-        z_mid_map[ctag] = z_mid
-        if want_min_z:
-            z_extreme = min(z_extreme, z_mid)
-        else:
-            z_extreme = max(z_extreme, z_mid)
-    if not math.isfinite(z_extreme):
-        return []
-
-    z_mids = list(z_mid_map.values())
-    z_span = max(abs(max(z_mids) - min(z_mids)), 1e-6)
-    eps = 0.01 * z_span
-    return [ctag for ctag in curve_tags if abs(z_mid_map[ctag] - z_extreme) <= eps]
-
-
 def _classify_enclosure_surfaces(
     dimtags: list[tuple[int, int]], *, z_front: float, z_back: float
 ) -> dict[str, list[int]]:
@@ -1294,6 +1273,46 @@ def _quadrant_for_curve(
     return sx, sy
 
 
+def _baffle_seam_crosses_mouth(
+    mouth_curves: list[int], *, along: int, axis: float, edge: float,
+) -> bool:
+    """Whether a straight baffle seam would cut through the horn mouth.
+
+    The two sectors of a half model meet on a seam from the mouth to the box
+    edge at ``edge`` on axis ``along``. It ends at ``axis`` on the other axis,
+    but starts where two mouth curves join, which on an off-centre mouth is
+    elsewhere. The mouth may bulge across that slanted line, and a baffle
+    sector bounded by both then crosses itself and cannot be meshed.
+    """
+
+    gmsh = require_gmsh()
+    across = 1 - along
+    ends = [
+        np.asarray(gmsh.model.getValue(0, point, []))
+        for curve in mouth_curves for point in _curve_endpoints(curve)
+    ]
+    start = min(
+        (end for end in ends if end[along] * edge > 0.0),
+        key=lambda end: (abs(end[across] - axis), -abs(end[along])),
+        default=None,
+    )
+    if start is None:
+        return False
+    rise = float(axis) - start[across]
+    if abs(rise) <= 1.0e-6:
+        return False
+    for curve in mouth_curves:
+        low, high = gmsh.model.getParametrizationBounds(1, curve)
+        parameters = np.linspace(low[0], high[0], 257)
+        points = np.asarray(gmsh.model.getValue(1, curve, parameters)).reshape(-1, 3)
+        t = (points[:, across] - start[across]) / rise
+        seam = start[along] + t * (edge - start[along])
+        outside = (points[:, along] - seam) * np.sign(edge) > 1.0e-6
+        if np.any(outside & (t > 0.0) & (t <= 1.0) & (points[:, along] * edge > 0.0)):
+            return True
+    return False
+
+
 def _merge_enclosure_parts(parts: list[dict[str, Any]], bounds: dict[str, float]) -> dict[str, Any]:
     return {
         "dimtags": [dimtag for part in parts for dimtag in part["dimtags"]],
@@ -1392,13 +1411,15 @@ def _build_flush_enclosure(
     }
 
 
-def _flush_mouth_curves(
+def _terminal_mouth_curves(
     inner_dimtags: list[tuple[int, int]], inner_points: NDArray[np.float64],
 ) -> list[int]:
     """Find the actual terminal mouth edges, including preserved-grid edges.
 
     A rollback wall can extend forward of its mouth along the symmetry cuts,
-    and a mouth can be nonplanar, so the highest boundary is not the owner.
+    and a mouth can be nonplanar, so the highest boundary is not the owner:
+    where the horn's depth varies around the mouth, it holds only some of the
+    mouth's curves, and a front baffle built on those is not closed.
     """
     gmsh = require_gmsh()
     boundary = gmsh.model.getBoundary(inner_dimtags, combined=True, oriented=False)
@@ -1554,18 +1575,17 @@ def _build_enclosure_box(
     front_mesh_size = float(enclosure.front_mesh_size_mm or 0.0)
     back_mesh_size = float(enclosure.back_mesh_size_mm or 0.0)
 
-    mouth_curves = (
-        _flush_mouth_curves(inner_dimtags, inner_points)
-        if bounds.get("flush_mount")
-        else _boundary_curves_at_z_extreme(inner_dimtags, want_min_z=False)
-    )
+    mouth_curves = _terminal_mouth_curves(inner_dimtags, inner_points)
     if not mouth_curves:
         raise RuntimeError("could not resolve inner-wall mouth boundary curves")
     if bounds.get("flush_mount"):
         return _build_flush_enclosure(mouth_curves, bounds)
-    _reject_front_baffle_wall_intersections(inner_points, closed=closed)
+    _reject_front_baffle_wall_intersections(
+        inner_points, closed=closed,
+        z_front=z_front if enclosure.front_at_first_profile else None,
+    )
     # The wall authored these, so record them here -- the model is synchronized
-    # (``_boundary_curves_at_z_extreme`` requires it) and this is the last point
+    # (``_terminal_mouth_curves`` requires it) and this is the last point
     # at which that is true for free.
     _seed_curve_endpoints(mouth_curves)
     if not closed:
@@ -1573,6 +1593,20 @@ def _build_enclosure_box(
             raise NotImplementedError("Open-domain enclosure currently supports only rounded-rectangle plan_type=1.")
         sector_axis_x = 0.0 if x_open else 0.5 * (x_min + x_max)
         sector_axis_y = 0.0 if y_open else 0.5 * (bounds["y_min"] + bounds["y_max"])
+        # An off-centre mouth can bulge across the seam to the middle of the
+        # box. A coarse mesh may still step over a slight crossing, so the
+        # mesher divides at the origin, as the full model does, only when the
+        # mesh came out incomplete.
+        if enclosure.divide_at_origin:
+            sector_axis_x = sector_axis_y = 0.0
+        elif (
+            not x_open and _baffle_seam_crosses_mouth(
+                mouth_curves, along=1, axis=sector_axis_x, edge=by1 - edge_depth)
+        ) or (
+            not y_open and _baffle_seam_crosses_mouth(
+                mouth_curves, along=0, axis=sector_axis_y, edge=bx1 - edge_depth)
+        ):
+            bounds["seam_crosses_mouth"] = True
         # A reduced grid covers one or two quadrants: quarter -> Q1; half about
         # the xz plane (quadrants 12) -> Q1+Q2; half about the yz plane
         # (quadrants 14) -> Q1+Q4. Build one rounded-rectangle sector per
