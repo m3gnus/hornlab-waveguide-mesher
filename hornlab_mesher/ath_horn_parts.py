@@ -410,7 +410,23 @@ def resolve(config: Mapping[str, Any], params: Mapping[str, Any], allow_large_me
 def uses_horn_parts(content: str) -> bool:
     """Whether ATH text describes a two-profile horn."""
 
-    return re.search(r"(?m)^[ \t]*(?:HornGeometry[ \t]*=[ \t]*2(?:\.0*)?[ \t\r]*(?:;|$)|Horn\.(?:Adapter|Part:[^\s=]*)[ \t]*=)", content) is not None
+    return re.search(r"(?m)^[ \t]*(?:HornGeometry[ \t]*=[ \t]*2(?:\.0*)?[ \t\r]*(?:;|$)|Horn\.(?:Adapter|Part:[^\s=]*)[ \t]*=)",
+                     _outside_blocks(content)) is not None
+
+
+def _outside_blocks(content: str) -> str:
+    """The lines that stand in no block, and the lines that open one."""
+
+    kept, depth = [], 0
+    for raw in content.splitlines():
+        line = raw.split(";", 1)[0].strip()
+        if depth == 0:
+            kept.append(raw)
+        if _BLOCK.match(line):
+            depth += 1
+        elif line == "}" and depth:
+            depth -= 1
+    return "\n".join(kept)
 
 
 def split_horn_blocks(content: str) -> tuple[dict[str, dict], str]:
@@ -636,8 +652,9 @@ def import_text(content: str) -> tuple[dict[str, Any], list[tuple[str, str, str]
 
     horn_blocks, rest = split_horn_blocks(content)
     blocks, flat, _nested = _parse_ath_blocks(rest, merge_profiles=True)
+    own = _outside_blocks(rest)
     for key in _USED_KEYS:
-        if len(re.findall(rf"(?m)^[ \t]*{re.escape(key)}[ \t]*=", rest)) > 1:
+        if len(re.findall(rf"(?m)^[ \t]*{re.escape(key)}[ \t]*=", own)) > 1:
             raise ath_refusal(f"{key} is given twice. Keep one of them")
     horn = read_horn_parts(flat, horn_blocks)
     full_grid(horn)
@@ -666,6 +683,9 @@ def import_text(content: str) -> tuple[dict[str, Any], list[tuple[str, str, str]
         elif key == "Mesh.Quadrants":
             if value.strip() != "1234":
                 notes.append((key, value, "the whole horn is built; the wall is the same"))
+        elif key == "Mesh.VerticalOffset" and free and not (_NUMBER.match(value.strip()) and float(value) == 0.0):
+            raise ath_refusal(f"Mesh.VerticalOffset = {value} moves a free-standing horn of parts up in ATH, which is not supported here. "
+                              "Set it to 0")
         elif key in _UNUSED_KEYS:
             notes.append((key, value, _UNUSED))
         elif (reason := _ath_ignore_reason(key, block=False)) is not None:

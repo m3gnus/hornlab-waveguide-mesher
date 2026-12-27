@@ -153,3 +153,15 @@ def test_an_adapter_written_as_a_value_is_named() -> None:
 def test_free_standing_without_a_wall_is_an_open_horn() -> None:
     config = parse_text_config(PLAIN + "ABEC.SimType = 2\nMesh.WallThickness = 0\n")
     assert (config["formula"], config["mode"]) == (FORMULA, "bare")
+
+
+def test_a_vertical_offset_that_moves_the_horn_is_refused() -> None:
+    free = PLAIN + "ABEC.SimType = 2\nMesh.WallThickness = 0\n"
+    with pytest.raises(UserRefusal, match=r"Mesh\.VerticalOffset = 20 moves .* Set it to 0"):
+        parse_text_config(free + "Mesh.VerticalOffset = 20\n")
+    assert np.array_equal(wall(free + "Mesh.VerticalOffset = 0\n"), wall(PLAIN))
+
+
+def test_settings_inside_a_report_are_not_the_horn() -> None:
+    assert not uses_horn_parts("OSSE = {\nL = 120\n}\nReport = {\nHornGeometry = 2\n}\n")
+    assert np.array_equal(wall(PLAIN + "Report = {\nHornGeometry = 1\n}\n"), wall(PLAIN))

@@ -1447,6 +1447,7 @@ def _require_ath_osse_morph(params: Mapping[str, Any]) -> None:
             params, {"L": "L", "slotLength": "Slot.Length"},
             lambda trial: _depth_is_constant([osse_length_config(trial, p)[1] for p in _ROSSE_DEPTH_AZIMUTHS]),
             "Use one number for “L” and “Slot.Length”")
+        level = level.replace("“L”", "“L” (“Length” in a file without an OSSE block)")
         raise with_remedy(UserRefusal(
             "ATH text",
             f"This OSSE morph cannot be built as ATH builds it. The horn length changes from about {min(lengths):.6g} "

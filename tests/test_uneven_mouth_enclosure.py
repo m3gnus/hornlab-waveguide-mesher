@@ -174,3 +174,49 @@ def test_front_and_back_of_ath_do_not_depend_on_the_built_part(length, box, back
         built = {**config, "mesh": {**config["mesh"], "quadrants": part}}
         bounds = resolve_enclosure_bounds(built, warn_prefix=None)
         assert (bounds["z_back"], bounds["z_front"]) == pytest.approx((back, front), abs=1e-6)
+
+
+_ROSSE = """R-OSSE = {{
+R = {radius}
+r0 = 14
+a0 = 8
+a = 48
+k = 1.6
+r = 0.4
+b = 0.25
+m = 0.84
+q = 3.4
+}}
+Mesh.Enclosure = {{
+EdgeRadius = 5
+Depth = 230
+Spacing = 30,30,30,30
+}}
+Mesh.AngularSegments = 32
+Mesh.LengthSegments = 20
+ABEC.SimType = 2
+"""
+
+
+# Left, right, bottom and top of the box in the .geo files of ATH V2026-09a.
+@pytest.mark.parametrize("radius,extra,expected", [
+    ("150", "", (-180, 181, -180, 181)), ("133", "", (-163, 164, -163, 164)),
+    ("127.5", "", (-158, 158, -158, 158)), ("149.9999", "", (-180, 180, -180, 180)),
+    ("150.0001", "", (-181, 181, -181, 181)), ("150-10*sin(p)^2", "", (-180, 181, -170, 171)),
+    ("150", "Morph.TargetShape = 1\nMorph.TargetWidth = 420\nMorph.TargetHeight = 360\n", (-240, 241, -210, 211)),
+])
+@pytest.mark.parametrize("quadrants", ["1234", "1"])
+def test_ath_goes_to_the_next_millimetre_right_and_up(radius, extra, expected, quadrants):
+    config = parse_text_config(_ROSSE.format(radius=radius) + extra + f"Mesh.Quadrants = {quadrants}\n")
+    for part in (quadrants, "1234"):
+        bounds = resolve_enclosure_bounds({**config, "mesh": {**config["mesh"], "quadrants": part}}, warn_prefix=None)
+        left, right, bottom, top = expected
+        assert (bounds["bx1"], bounds["by1"]) == (right, top)
+        assert (bounds["bx0"], bounds["by0"]) == ((0, 0) if part == "1" else (left, bottom))
+
+
+def test_a_saved_box_keeps_its_own_rounding():
+    text = _ROSSE.format(radius="150")
+    for version in ("v2", "v3", "v4", "v5"):
+        saved = parse_text_config(f"; Waveguide Generator geometry-interpretation: ath-2026-09a-{version}\n" + text)
+        assert resolve_enclosure_bounds(saved, warn_prefix=None)["bx1"] == 180

@@ -800,9 +800,11 @@ def _match_ath_enclosure(config: dict[str, Any], *, whole_mm: bool) -> None:
     Sides: ATH measures the whole horn, also when it builds a part of it, and
     looks only at its own ``Mesh.AngularSegments`` places. Rounded up to whole
     mm, the finer grid here can end 1 mm further out; the margin takes up the
-    difference.
+    difference. To the right and at the top ATH takes the next whole mm also for
+    an edge that is one already (150 gives 151), to the left and at the bottom
+    it does not.
     Both are judged on the whole horn: a caller may build another part of it
-    than the file names. An even mouth needs neither, so its config stays as it was.
+    than the file names.
     """
     from .builders.enclosure import _round_extent_outward_mm, first_profile_end_z
     from .config_builder import resolve_geometry
@@ -819,16 +821,19 @@ def _match_ath_enclosure(config: dict[str, Any], *, whole_mm: bool) -> None:
     mouth = geometry.inner_points[:, -1, :]
     if float(mouth[:, 2].max()) - first_profile_end_z(geometry.inner_points) > 1.0e-6:
         config["enclosure"]["front_at_first_profile"] = True
-    places = _ath_mouth_places(config) if whole_mm and not (config.get("morph") or {}).get("morphTarget") else None
-    if places is None:
+    if not whole_mm:
         return
+    places = None if (config.get("morph") or {}).get("morphTarget") else _ath_mouth_places(config)
     planes = () if geometry.closed else geometry.symmetry_planes
+    # How the box builder rounds this design: see measure_enclosure_box_bounds.
+    tolerance = 0.0 if geometry.enclosure.ath_lf_envelope else 1.0e-9
     for name, axis, sign in _ATH_BOX_SIDES:
         # Behind a cut stands the mirror image of the part that is built.
         side = 1.0 if "xy"[axis] in planes else sign
         built = float((side * mouth[:, axis]).max())
-        seen = _round_extent_outward_mm(float((sign * places[:, axis]).max()))
-        change = seen - _round_extent_outward_mm(built)
+        edge = built if places is None else float((sign * places[:, axis]).max())
+        seen = math.floor(edge + 1.0e-9) + 1.0 if sign > 0.0 else _round_extent_outward_mm(edge)
+        change = seen - _round_extent_outward_mm(built, tolerance if side > 0.0 else 1.0e-9)
         margin = float(getattr(geometry.enclosure, name))
         # The wall here keeps its own outline: leave it a front to end on.
         if change and seen + margin - built >= 1.0:

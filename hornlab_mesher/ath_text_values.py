@@ -470,6 +470,17 @@ def _read_throat_profile(reader: _Reader, flat: MutableMapping[str, str]) -> boo
     return shape == 3
 
 
+def _least_arc_radius(length: list[float], coverage: list[float]) -> float:
+    """The smallest whole radius that reaches the mouth at every angle and does not turn past a right angle there."""
+
+    least = 0.0
+    for reach, angle in zip(length, coverage):
+        if 0.0 < angle < 90.0 - _ARC_MARGIN_DEG:
+            turn = min(90.0, 90.0 - _ARC_MARGIN_DEG - angle)
+            least = max(least, reach / math.cos(math.radians(angle)) / 2.0 / math.sin(math.radians(turn)))
+    return math.ceil(least) + 1.0
+
+
 def _read_circular_arc(reader: _Reader, flat: MutableMapping[str, str]) -> None:
     """Check the arc that ATH draws through the throat and the mouth edge.
 
@@ -501,12 +512,11 @@ def _read_circular_arc(reader: _Reader, flat: MutableMapping[str, str]) -> None:
         if fixed:
             if fixed[index] < half_chord:
                 raise ath_refusal(f"CircArc.Radius = {flat['CircArc.Radius']} is too small to reach from the throat to "
-                                  f"the mouth, and ATH builds no wall. Use more than {_format(math.ceil(half_chord))}")
+                                  f"the mouth, and ATH builds no wall. Use {_format(_least_arc_radius(length, coverage))} or more")
             half_turn = math.degrees(math.asin(half_chord / fixed[index]))
             if angle + half_turn >= 90.0 - _ARC_MARGIN_DEG:
-                least = half_chord / math.sin(math.radians(90.0 - _ARC_MARGIN_DEG - angle))
                 raise ath_refusal(f"CircArc.Radius = {flat['CircArc.Radius']} turns the wall past a right angle at the "
-                                  f"mouth, and ATH then builds a broken wall. Use {_format(math.ceil(least) + 1)} or more")
+                                  f"mouth, and ATH then builds a broken wall. Use {_format(_least_arc_radius(length, coverage))} or more")
         else:
             half_turn = 90.0 - ends[index] - angle
             if ends[index] < _ARC_MARGIN_DEG or half_turn < _ARC_MARGIN_DEG:
