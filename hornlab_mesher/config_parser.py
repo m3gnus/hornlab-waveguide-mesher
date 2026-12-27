@@ -315,9 +315,7 @@ _SOURCE_KEYS = frozenset(src for src, _dst in _SOURCE_KEY_MAP)
 # its ``:<tag>``. Anything absent from this table is refused with the generic
 # reason only.
 _UNSUPPORTED_ATH_REASONS: dict[str, str] = {
-    "HornGeometry": "the two-profile (Horn.Part) geometry is not implemented",
-    "Horn.Adapter": "the two-profile (Horn.Part) geometry is not implemented",
-    "Horn.Part": "the two-profile (Horn.Part) geometry is not implemented",
+    "HornGeometry": "only HornGeometry = 2, a horn of Horn.Adapter and Horn.Part blocks, is implemented",
     "Throat.Ext.Ctrl": "controls require a fresh ATH import with top-level coordinates and a scalar, unterminated OSSE body",
     "Scale.Z": "a separate axial scale is not implemented",
     "Rot": "Rot in this position has not been checked against ATH output",
@@ -808,6 +806,14 @@ def parse_text_config(content: str) -> dict[str, Any]:
         from .ath_text_values import check_ath_text_characters
 
         check_ath_text_characters(content)
+    if imported_geometry and saved_geometry_version is None:
+        from .ath_horn_parts import import_text, uses_horn_parts
+
+        if uses_horn_parts(content):
+            config, notes = import_text(content)
+            for key, value, reason in notes:
+                _report_ignored_ath_item(key, reason, value=value)
+            return config
     blocks, flat, nested = _parse_ath_blocks(
         content, merge_profiles=imported_geometry and saved_geometry_version is None,
     )

@@ -31,6 +31,7 @@ FEATURES = {
     "roundover": NativeFeature("mouth", ("mesh", "mouth_roundover_radius_mm"), "OSSE-ROUNDOVER"),
     "axial": NativeFeature("axial", ("axial_scale",), "OSSE-AXIAL"),
     "source_disk": NativeFeature("source", ("source_body",), "SOURCE-DISK", strict=True),
+    "horn_parts": NativeFeature("horn", ("horn_parts",), "ATH-HORN-PARTS", strict=True),
 }
 LEGACY_MARKERS = {frozenset({name}): feature.legacy_marker for name, feature in FEATURES.items()}
 LEGACY_MARKERS[frozenset({"adapter", "axial"})] = "OSSE-ADAPTER-AXIAL"
@@ -45,7 +46,7 @@ IMPLEMENTED_COMPOSITES = frozenset({
 NATIVE_MARKERS = frozenset(LEGACY_MARKERS.values()) | {"OSSE-NATIVE"}
 
 # Even a composite has one model object per geometry, owning its finished meridian.
-NATIVE_MODEL_ATTRIBUTES = ("adapter_meridian", "roundover", "axial_model", "controls_meridian", "arc_meridian", "expression_surface")
+NATIVE_MODEL_ATTRIBUTES = ("adapter_meridian", "roundover", "axial_model", "controls_meridian", "arc_meridian", "expression_surface", "horn_parts")
 
 
 def _fail(message):
@@ -113,7 +114,7 @@ def _native_intent(config):
     features = frozenset(name for name, _ in payloads)
     if marker is None:
         # Preserve ordinary parsing, except the existing fail-closed terminals.
-        for name in ("source_disk", "arc"):
+        for name in ("source_disk", "arc", "horn_parts"):
             if name in features:
                 feature = FEATURES[name]
                 key = feature.path[-1]
@@ -122,6 +123,8 @@ def _native_intent(config):
 
     if ("source_disk" in features or marker == "SOURCE-DISK") and (features-{"source_disk"} or marker != "SOURCE-DISK"):
         _fail("SOURCE-DISK must stay alone and cannot compose with native features.")
+    if ("horn_parts" in features) != (marker == "ATH-HORN-PARTS") or ("horn_parts" in features and len(features) > 1):
+        _fail("ATH-HORN-PARTS needs horn_parts and cannot compose with other native features.")
     # Declared legacy sets never conflict, so this only ever names an extra feature.
     slots = {}
     for name in sorted(features):

@@ -2354,6 +2354,8 @@ def build_point_grid_arrays(
 
     if "sourceBody" in params:
         raise ValueError("standalone source bodies require their dedicated geometry API, not a horn point grid")
+    if "hornParts" in params:
+        raise ValueError("a horn of parts requires resolve_geometry or the complete preview API")
     if "terminatingArc" in params:
         raise ValueError("terminating arcs require resolve_geometry or the complete preview API")
     if "adapterAxialScale" in params:

@@ -57,7 +57,7 @@ def ath_refusal(diagnostic: str) -> UserRefusal:
     # These keys belong to text the user authored. Quoting them keeps the
     # frontend's raw-key filter from hiding the actual import remedy.
     import re
-    text = re.sub(r"\b(?:[A-Z][A-Za-z0-9-]*\.)+[A-Za-z0-9_.-]+", lambda m: "“" + m[0] + "”", diagnostic)
+    text = re.sub(r"\b(?:[A-Z][A-Za-z0-9-]*\.)+[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)?", lambda m: "“" + m[0] + "”", diagnostic)
     if "active flat circular-arc" in diagnostic:
         message, step = text, "Use an OSSE block for an ordinary OSSE profile, or mesh this circular arc in ATH."
     elif "Throat.Profile =" in diagnostic:

@@ -826,12 +826,12 @@ blocks, a block nested inside a supported block, and unknown keys inside an
 `OSSE`, `R-OSSE`, `Source` or `Mesh.Enclosure` block. The importer looks up
 the items it supports by name, so before this rule an unrecognised item was
 dropped without a message and the horn built from the rest of the file was
-simpler than the one configured: `Scale.Z`, a `Horn.Part` block, `arcterm`
+simpler than the one configured: `Scale.Z`, `arcterm`
 inside `R-OSSE`, a `Plan` inside `Mesh.Enclosure` and a mistyped
 `Coverage.Angel` all imported cleanly.
 
 Refused by that rule, among others: `Scale.Z`, `Throat.Ext.Ctrl`,
-`Throat.Ext.Included`, `HornGeometry`, `Horn.Adapter`, `Horn.Part:<tag>`,
+`Throat.Ext.Included`, `HornGeometry` other than 2,
 `Profile`, `BEE = {}`, `Source.Array`,
 `FusionRotaryProfile = {}`, named enclosure plans, `Plan` inside
 `Mesh.Enclosure`, and inside a profile block `arcterm` and any key
@@ -872,8 +872,9 @@ validation so C4 errors retain their specific messages.
 
 If no profile is recognised, the error first names the supplied candidate
 blocks and keys, with reasons or spelling/case suggestions, then explains
-the missing profile. For example, `osse` suggests `OSSE`, `Horn.Part:1`
-names the unsupported two-profile geometry, and `Lenght` suggests `Length`.
+the missing profile. For example, `osse` suggests `OSSE`, and `Lenght` suggests `Length`.
+A horn of `Horn.Adapter` and `Horn.Part` blocks has its own reader; see
+[ATH horns of parts](ath-horn-parts.md).
 
 Refused with their own messages: active flat circular arcs and unqualified
 `Throat.Profile` values (the measured OSSE-block no-op above is accepted),
