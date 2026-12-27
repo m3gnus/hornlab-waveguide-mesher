@@ -10,7 +10,7 @@ BASE = "OSSE = {\n L = 100\n r0 = 25\n a0 = 10\n a = 45\n}\nABEC.SimType = 2\n"
 
 @pytest.mark.parametrize('extra, fix', [
     ('Mesh.SubdomainSlices = 3\n', 'Remove'),
-    ('Throat.Profile = 2\n', 'Set “Throat.Profile” to 1'),
+    ('OSSE = {\n}\nLength = 100\nThroat.Profile = 2\n', 'Set “Throat.Profile” to 1'),
     ('Source.Contours = {\nx = 1\n}\n', 'Remove “Source.Contours”'),
     ('Source.Velocity = 3\n', 'Set “Source.Velocity” to 1 for normal motion or 2 for axial motion'),
     ('Mesh.RearShape = 2\n', 'Set “Mesh.RearShape” to 1'),
@@ -18,7 +18,7 @@ BASE = "OSSE = {\n L = 100\n r0 = 25\n a0 = 10\n a = 45\n}\nABEC.SimType = 2\n"
 ])
 def test_ath_feature_refusal_names_a_supported_way_forward(extra, fix):
     with pytest.raises(ConfigError) as error:
-        resolve_geometry(parse_text_config(BASE + extra))
+        resolve_geometry(parse_text_config(extra if "Length" in extra else BASE + extra))
     assert isinstance(error.value, UserRefusal)
     assert fix in error.value.next_step
     assert error.value.user_message and str(error.value)

@@ -309,5 +309,5 @@ def test_stamped_partial_profile_reads_flat_controls_but_raw_ath_populated_block
     assert (p["L"], p["a"], p["a0"], p["r0"], p["s"]) == (30, 32, 6, 4, .7)
     with pytest.raises(ConfigError, match="must set Length"):
         parse_text_config(text)
-    with pytest.raises(ConfigError, match="unsupported item.*Coverage.Angle"):
-        parse_text_config(STRETCHED_SAVED)
+    # Without the stamp the block is the whole profile, as in ATH.
+    assert parse_text_config(STRETCHED_SAVED + "Coverage.Angle = 77\n") == parse_text_config(STRETCHED_SAVED)

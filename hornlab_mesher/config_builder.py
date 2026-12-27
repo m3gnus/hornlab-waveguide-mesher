@@ -1371,6 +1371,13 @@ def build_geometry_params(config: Mapping[str, Any], *, _native_expressions: boo
                 ),
             }
         )
+        if (uses_v5_text_import_geometry(config)
+                and eval_param(_pick(profile, config, names=("throatProfile",), default=1), 0.0, 1.0) == 3):
+            # Designs saved before V5 were built as OS-SE whatever they say here, and keep that shape.
+            common["throatProfile"] = 3
+            for name in ("circArcRadius", "circArcTermAngle"):
+                if _has_any(profile, config, names=(name,)):
+                    common[name] = _scalar_or_expr(profile, config, names=(name,), default=0.0)
     elif formula == "FREEFORM":
         if _has_any(profile, config, names=("overshootPolicy",)):
             # Dropped silently here while build_freeform_geometry refuses it,
@@ -1896,6 +1903,9 @@ def _source_auto_angle_deg(params: Mapping[str, Any], formula: str) -> float:
             return adapter.payload["exit_half_angle_deg"]
     if formula == "FREEFORM":
         return _freeform_source_auto_angle_deg(build_freeform_geometry(params).report())
+    if params.get("throatProfile") == 3 and uses_v5_text_import_geometry(params):
+        from .profile_formulas import circular_arc_source_angle_deg
+        return circular_arc_source_angle_deg(params)
     if (uses_v4_text_import_geometry(params) and formula in {"OSSE", "R-OSSE"}
             or uses_v3_text_import_geometry(params) and (
             "athAxialScale" in params or "athThroatExtSegments" in params

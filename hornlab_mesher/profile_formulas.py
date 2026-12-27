@@ -19,6 +19,8 @@ from .text_import import (
     uses_v3_text_import_geometry, uses_v5_text_import_geometry,
 )
 from .profile_common import (
+    AZIMUTHAL_MEAN_SAMPLES,
+    azimuthal_mean,
     _DEFAULTS,
     _lossless_key_value,
     _deg,
@@ -83,6 +85,8 @@ def _circular_arc_center(
             p,
             1.0,
         )
+        if uses_v5_text_import_geometry(params):
+            term_angle = 90.0 - term_angle  # ATH measures it from the plane of the mouth
         tangent_angle = math.radians(term_angle)
         tx = math.cos(tangent_angle)
         ty = math.sin(tangent_angle)
@@ -96,6 +100,27 @@ def _circular_arc_center(
             center = (p2[0] + nx * arc_radius, p2[1] + ny * arc_radius)
 
     return center, arc_radius
+
+
+def circular_arc_source_angle_deg(params: Mapping[str, Any]) -> float:
+    """Angle of ATH's automatic source cap on a horn with a circular-arc throat.
+
+    ATH takes the mean around the horn of the angle the wall starts at, and
+    does not read the throat angle here.
+    """
+    if any(eval_param(params.get("throatExtLength"), math.radians(5 * i), 0.0) > 0.0 for i in range(72)):
+        return azimuthal_mean(params.get("throatExtAngle"), 0.0)
+
+    def start(p: float) -> float:
+        r0, length = eval_param(params.get("r0"), p, 12.7), eval_param(params.get("L"), p, 120.0)
+        mouth = r0 + length * math.tan(_deg(params.get("a"), p, 45.0))
+        center, _ = _circular_arc_center(p, params, r0_main=r0, mouth_radius=mouth, length=length)
+        if center is None:
+            return 0.0
+        return math.degrees(math.atan(center[0] / (r0 - center[1]))) + eval_param(params.get("rot"), p, 0.0)
+
+    return math.fsum(start(2.0 * math.pi * i / AZIMUTHAL_MEAN_SAMPLES)
+                     for i in range(AZIMUTHAL_MEAN_SAMPLES)) / AZIMUTHAL_MEAN_SAMPLES
 
 
 def _circular_arc_radius(
