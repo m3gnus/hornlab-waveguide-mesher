@@ -802,7 +802,7 @@ def _match_ath_enclosure(config: dict[str, Any], *, whole_mm: bool) -> None:
     mm, the finer grid here can end 1 mm further out; the margin takes up the
     difference. To the right and at the top ATH takes the next whole mm also for
     an edge that is one already (150 gives 151), to the left and at the bottom
-    it does not.
+    it does not, unless the file builds a half or a quarter: that part is mirrored.
     Both are judged on the whole horn: a caller may build another part of it
     than the file names.
     """
@@ -827,12 +827,14 @@ def _match_ath_enclosure(config: dict[str, Any], *, whole_mm: bool) -> None:
     planes = () if geometry.closed else geometry.symmetry_planes
     # How the box builder rounds this design: see measure_enclosure_box_bounds.
     tolerance = 0.0 if geometry.enclosure.ath_lf_envelope else 1.0e-9
+    # Without Mesh.Quadrants ATH builds a quarter.
+    mirrored = {"12": (1,), "14": (0,), "1234": ()}.get(str(config["mesh"].get("quadrants")), (0, 1))
     for name, axis, sign in _ATH_BOX_SIDES:
         # Behind a cut stands the mirror image of the part that is built.
         side = 1.0 if "xy"[axis] in planes else sign
         built = float((side * mouth[:, axis]).max())
         edge = built if places is None else float((sign * places[:, axis]).max())
-        seen = math.floor(edge + 1.0e-9) + 1.0 if sign > 0.0 else _round_extent_outward_mm(edge)
+        seen = math.floor(edge + 1.0e-9) + 1.0 if sign > 0.0 or axis in mirrored else _round_extent_outward_mm(edge)
         change = seen - _round_extent_outward_mm(built, tolerance if side > 0.0 else 1.0e-9)
         margin = float(getattr(geometry.enclosure, name))
         # The wall here keeps its own outline: leave it a front to end on.

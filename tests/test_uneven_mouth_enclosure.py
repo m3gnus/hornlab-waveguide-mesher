@@ -211,6 +211,8 @@ def test_ath_goes_to_the_next_millimetre_right_and_up(radius, extra, expected, q
     for part in (quadrants, "1234"):
         bounds = resolve_enclosure_bounds({**config, "mesh": {**config["mesh"], "quadrants": part}}, warn_prefix=None)
         left, right, bottom, top = expected
+        if quadrants == "1":  # ATH mirrors the quarter, so the whole box is even
+            left, bottom = -right, -top
         assert (bounds["bx1"], bounds["by1"]) == (right, top)
         assert (bounds["bx0"], bounds["by0"]) == ((0, 0) if part == "1" else (left, bottom))
 
@@ -220,3 +222,10 @@ def test_a_saved_box_keeps_its_own_rounding():
     for version in ("v2", "v3", "v4", "v5"):
         saved = parse_text_config(f"; Waveguide Generator geometry-interpretation: ath-2026-09a-{version}\n" + text)
         assert resolve_enclosure_bounds(saved, warn_prefix=None)["bx1"] == 180
+
+
+@pytest.mark.parametrize("quadrants,left,bottom", [("", 31, 31), ("1", 31, 31), ("12", 30, 31), ("14", 31, 30), ("1234", 30, 30)])
+def test_a_side_behind_a_cut_has_the_margin_of_the_side_it_mirrors(quadrants, left, bottom):
+    line = f"Mesh.Quadrants = {quadrants}\n" if quadrants else ""
+    box = parse_text_config(_ROSSE.format(radius="150") + line)["enclosure"]
+    assert [box[f"space_{side}_mm"] for side in "lrbt"] == [left, 31, bottom, 31]
