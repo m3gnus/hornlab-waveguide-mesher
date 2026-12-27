@@ -237,6 +237,19 @@ def _disc(quadrants="1234", spacing="30,30,30,30", box="", extra=""):
             f"Mesh.AngularSegments = 32\nABEC.SimType = 2\nMesh.Quadrants = {quadrants}\n{extra}")
 
 
+@pytest.mark.parametrize("quadrants,spacing,right_top,left_bottom", [
+    ("1", "30,30,20,20", [181.0, 181.0], [-181.0, -181.0]),
+    ("1", "30,30,0,0", [181.0, 181.0], [-181.0, -181.0]),
+    ("12", "30,30,30,0", [181.0, 181.0], [-180.0, -181.0]),
+    ("14", "30,30,0,30", [181.0, 181.0], [-181.0, -180.0]),
+])
+def test_a_mirrored_side_takes_the_margin_of_the_side_ath_builds(quadrants, spacing, right_top, left_bottom):
+    config = parse_text_config(_disc(quadrants, spacing))
+    config["mesh"]["quadrants"] = "1234"
+    bounds = resolve_enclosure_bounds(config, warn_prefix=None)
+    assert [bounds["bx1"], bounds["by1"], bounds["bx0"], bounds["by0"]] == right_top + left_bottom
+
+
 @pytest.mark.parametrize("quadrants,low", [("1", [-181.0, -301.0]), ("12", [-180.0, -301.0]), ("1234", [-180.0, -300.0])])
 def test_a_woofer_does_not_change_which_side_ath_mirrors(quadrants, low):
     woofer = "LFSource.A = {\nSpacing = 10\nRadius = 40\nSID = 2\n}\n"
@@ -251,8 +264,16 @@ def test_margins_stay_as_written_where_one_is_missing(spacing):
     assert [enclosure[f"space_{side}_mm"] for side in "rtlb"] == [float(value) for value in spacing.split(",")]
 
 
+def test_a_morph_on_a_guiding_curve_ends_where_ath_ends_it():
+    text = (_ath_text(120, "1234", "Depth = 230\n") + "GCurve.Type = 1\nGCurve.Width = 300\nGCurve.AspectRatio = 0.8\n"
+            "GCurve.Dist = 1\nMorph.TargetShape = 1\nMorph.TargetWidth = 420\nMorph.TargetHeight = 360\n")
+    bounds = resolve_enclosure_bounds(parse_text_config(text), warn_prefix=None)
+    assert [bounds["bx0"], bounds["bx1"], bounds["by0"], bounds["by1"]] == [-240.0, 241.0, -210.0, 211.0]
+
+
 @pytest.mark.parametrize("quadrants", ["1", "1234"])
 def test_a_guiding_curve_keeps_an_even_box(quadrants):
+    """Not ATH's box: rounding noise decides there, and it can be 1 mm larger."""
     text = _ath_text(120, quadrants, "Depth = 230\n") + "GCurve.Type = 1\nGCurve.Width = 300\nGCurve.AspectRatio = 1\nGCurve.Dist = 1\n"
     enclosure = parse_text_config(text)["enclosure"]
     assert {enclosure[f"space_{side}_mm"] for side in "ltrb"} == {30.0}

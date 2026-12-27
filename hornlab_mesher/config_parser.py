@@ -828,14 +828,17 @@ def _match_ath_enclosure(config: dict[str, Any], *, whole_mm: bool, quadrants: A
         return
     places = None if (config.get("morph") or {}).get("morphTarget") else _ath_mouth_places(config)
     planes = () if geometry.closed else geometry.symmetry_planes
-    if any(float(getattr(geometry.enclosure, name)) <= 0.0 for name, axis, sign in _ATH_BOX_SIDES
-           if sign > 0.0 or "xy"[axis] not in planes):
-        return  # without a margin the box ends at the wall, whatever the others are
-    next_mm = str((config.get("gcurve") or {}).get("gcurveType", "0")).strip() in {"0", "0.0"}
-    # How the box builder rounds this design: see measure_enclosure_box_bounds.
-    tolerance = 0.0 if geometry.enclosure.ath_lf_envelope else 1.0e-9
     # Without Mesh.Quadrants ATH builds a quarter.
     mirrored = {"12": (1,), "14": (0,), "1234": ()}.get(str(quadrants).strip(), (0, 1))
+    margins = {(axis, sign): float(getattr(geometry.enclosure, name)) for name, axis, sign in _ATH_BOX_SIDES}
+    # A morph draws the mouth edge itself, also on a guiding curve.
+    drawn = bool((config.get("morph") or {}).get("morphTarget"))
+    on_curve = not drawn and str((config.get("gcurve") or {}).get("gcurveType", "0")).strip() not in {"0", "0.0"}
+    # Without a margin the box ends at the wall here, whatever the others are.
+    flush = any(margin <= 0.0 for (axis, sign), margin in margins.items() if sign > 0.0 or axis not in mirrored)
+    next_mm = not (on_curve or flush)
+    # How the box builder rounds this design: see measure_enclosure_box_bounds.
+    tolerance = 0.0 if geometry.enclosure.ath_lf_envelope else 1.0e-9
     for name, axis, sign in _ATH_BOX_SIDES:
         # Behind a cut stands the mirror image of the part that is built.
         side = 1.0 if "xy"[axis] in planes else sign
@@ -843,9 +846,10 @@ def _match_ath_enclosure(config: dict[str, Any], *, whole_mm: bool, quadrants: A
         edge = built if places is None else float((sign * places[:, axis]).max())
         seen = math.floor(edge + 1.0e-9) + 1.0 if next_mm and (sign > 0.0 or axis in mirrored) else _round_extent_outward_mm(edge)
         change = seen - _round_extent_outward_mm(built, tolerance if side > 0.0 else 1.0e-9)
-        margin = float(getattr(geometry.enclosure, name))
+        # ATH does not read the margin of a side it does not build.
+        margin = margins[axis, 1.0 if axis in mirrored else sign]
         # The wall here keeps its own outline: leave it a front to end on.
-        if change and seen + margin - built >= 1.0:
+        if (change or margin != margins[axis, sign]) and seen + margin - built >= 1.0:
             config["enclosure"][name] = margin + change
 
 
