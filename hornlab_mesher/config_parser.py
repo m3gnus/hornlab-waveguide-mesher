@@ -835,17 +835,18 @@ def _match_ath_enclosure(config: dict[str, Any], *, whole_mm: bool, quadrants: A
     # A morph draws the mouth edge itself, also on a guiding curve.
     drawn = bool((config.get("morph") or {}).get("morphTarget"))
     on_curve = not drawn and str((config.get("gcurve") or {}).get("gcurveType", "0")).strip() not in {"0", "0.0"}
-    # Without a margin the box ends at the wall here, whatever the others are.
-    flush = any(margin <= 0.0 for (axis, sign), margin in margins.items() if sign > 0.0 or axis not in mirrored)
-    next_mm = not (on_curve or flush)
     # How the box builder rounds this design: see measure_enclosure_box_bounds.
     tolerance = 0.0 if geometry.enclosure.ath_lf_envelope else 1.0e-9
+    found: dict[str, float] = {}
     for name, axis, sign in _ATH_BOX_SIDES:
         # Behind a cut stands the mirror image of the part that is built.
         side = 1.0 if "xy"[axis] in planes else sign
         built = float((side * mouth[:, axis]).max())
         edge = built if places is None else float((sign * places[:, axis]).max())
-        seen = math.floor(edge + 1.0e-9) + 1.0 if next_mm and (sign > 0.0 or axis in mirrored) else _round_extent_outward_mm(edge)
+        if places is not None and axis in mirrored:
+            edge = max(edge, float(places[:, axis].max()))
+        next_mm = not on_curve and (sign > 0.0 or axis in mirrored)
+        seen = math.floor(edge + 1.0e-9) + 1.0 if next_mm else _round_extent_outward_mm(edge)
         change = seen - _round_extent_outward_mm(built, tolerance if side > 0.0 else 1.0e-9)
         # ATH does not read the margin of a side it does not build. The woofer
         # below the horn is kept here, where ATH drops it, and needs its room.
@@ -853,7 +854,10 @@ def _match_ath_enclosure(config: dict[str, Any], *, whole_mm: bool, quadrants: A
         margin = margins[axis, 1.0 if copied else sign]
         # The wall here keeps its own outline: leave it a front to end on.
         if (change or margin != margins[axis, sign]) and seen + margin - built >= 1.0:
-            config["enclosure"][name] = margin + change
+            found[name] = margin + change
+        elif (sign > 0.0 or axis not in mirrored) and seen - change + margins[axis, sign] - built <= 1.0e-9:
+            return  # the box ends at the wall here, whatever the other margins are
+    config["enclosure"].update(found)
 
 
 def _ath_mouth_places(config: Mapping[str, Any]) -> np.ndarray | None:

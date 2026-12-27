@@ -242,12 +242,21 @@ def _disc(quadrants="1234", spacing="30,30,30,30", box="", extra=""):
     ("1", "30,30,0,0", [181.0, 181.0], [-181.0, -181.0]),
     ("12", "30,30,30,0", [181.0, 181.0], [-180.0, -181.0]),
     ("14", "30,30,0,30", [181.0, 181.0], [-181.0, -180.0]),
+    ("1234", "0,30,30,30", [151.0, 181.0], [-180.0, -180.0]),
 ])
 def test_a_mirrored_side_takes_the_margin_of_the_side_ath_builds(quadrants, spacing, right_top, left_bottom):
     config = parse_text_config(_disc(quadrants, spacing))
     config["mesh"]["quadrants"] = "1234"
     bounds = resolve_enclosure_bounds(config, warn_prefix=None)
     assert [bounds["bx1"], bounds["by1"], bounds["bx0"], bounds["by0"]] == right_top + left_bottom
+
+
+def test_the_mirrored_side_of_a_lopsided_horn_is_not_narrower_than_the_built_one():
+    """ATH builds the half x >= 0, whose edge is at 150 mm."""
+    config = parse_text_config(_disc("14", "20,20,40,40").replace("R = 150", "R = 140+10*cos(p)"))
+    config["mesh"]["quadrants"] = "1234"
+    bounds = resolve_enclosure_bounds(config, warn_prefix=None)
+    assert [bounds["bx0"], bounds["bx1"]] == [-171.0, 171.0]
 
 
 @pytest.mark.parametrize("quadrants,low", [("1", [-181.0, -301.0]), ("12", [-180.0, -301.0]), ("1234", [-180.0, -300.0])])
