@@ -224,62 +224,83 @@ class _ParamExpressionValidator(ast.NodeVisitor):
 _PARAM_EXPRESSION_VALIDATOR = _ParamExpressionValidator()
 
 
-def _eval_ast(node: ast.AST, p: float) -> Any:
+def _evaluator(node: ast.AST) -> Callable[[float], Any]:
+    """A validated expression as a function of ``p``.
+
+    The tree is walked once here instead of once for every value: a check of a
+    whole turn asks for tens of thousands. The operations and their order are
+    those of the text, so no value changes, and whatever cannot be evaluated is
+    reported when it is asked for.
+    """
     if isinstance(node, ast.Expression):
-        return _eval_ast(node.body, p)
+        return _evaluator(node.body)
     if isinstance(node, ast.Constant):
-        return node.value
+        value = node.value
+        return lambda p: value
     if isinstance(node, ast.Name):
         if node.id == "p":
-            return p
+            return lambda p: p
         if node.id in _EVAL_CONSTANTS:
-            return _EVAL_CONSTANTS[node.id]
-        raise ValueError(f"name {node.id!r} is not a numeric value")
+            constant = _EVAL_CONSTANTS[node.id]
+            return lambda p: constant
+        message = f"name {node.id!r} is not a numeric value"
+
+        def not_a_number(p: float) -> Any:
+            raise ValueError(message)
+        return not_a_number
     if isinstance(node, ast.BinOp):
-        return _BINARY_OPS[type(node.op)](_eval_ast(node.left, p), _eval_ast(node.right, p))
+        operation, left_of, right_of = _BINARY_OPS[type(node.op)], _evaluator(node.left), _evaluator(node.right)
+        return lambda p: operation(left_of(p), right_of(p))
     if isinstance(node, ast.UnaryOp):
-        return _UNARY_OPS[type(node.op)](_eval_ast(node.operand, p))
+        sign, operand = _UNARY_OPS[type(node.op)], _evaluator(node.operand)
+        return lambda p: sign(operand(p))
     if isinstance(node, ast.BoolOp):
-        if isinstance(node.op, ast.And):
-            result = _eval_ast(node.values[0], p)
-            for value in node.values[1:]:
-                if not result:
-                    return result
-                result = _eval_ast(value, p)
+        parts = [_evaluator(value) for value in node.values]
+        stops_at = isinstance(node.op, ast.Or)
+
+        def boolean(p: float) -> Any:
+            for part in parts:
+                result = part(p)
+                if bool(result) is stops_at:
+                    break
             return result
-        result = _eval_ast(node.values[0], p)
-        for value in node.values[1:]:
-            if result:
-                return result
-            result = _eval_ast(value, p)
-        return result
+        return boolean
     if isinstance(node, ast.IfExp):
-        branch = node.body if _eval_ast(node.test, p) else node.orelse
-        return _eval_ast(branch, p)
+        test, body, orelse = _evaluator(node.test), _evaluator(node.body), _evaluator(node.orelse)
+        return lambda p: body(p) if test(p) else orelse(p)
     if isinstance(node, ast.Compare):
-        left = _eval_ast(node.left, p)
-        for op, comparator in zip(node.ops, node.comparators):
-            right = _eval_ast(comparator, p)
-            if not _COMPARE_OPS[type(op)](left, right):
-                return False
-            left = right
-        return True
+        first = _evaluator(node.left)
+        rest = [(_COMPARE_OPS[type(op)], _evaluator(comparator)) for op, comparator in zip(node.ops, node.comparators)]
+
+        def compare(p: float) -> bool:
+            left = first(p)
+            for holds, right_of in rest:
+                right = right_of(p)
+                if not holds(left, right):
+                    return False
+                left = right
+            return True
+        return compare
     if isinstance(node, ast.Call):
         if not isinstance(node.func, ast.Name):
             raise ValueError("only direct whitelisted function calls are allowed")
         function = _EVAL_FUNCTIONS[node.func.id]
-        return function(*(_eval_ast(arg, p) for arg in node.args))
+        arguments = [_evaluator(argument) for argument in node.args]
+        if len(arguments) == 1:
+            argument = arguments[0]
+            return lambda p: function(argument(p))
+        return lambda p: function(*[argument(p) for argument in arguments])
     raise ValueError(f"unsupported expression node {type(node).__name__}")
 
 
 @lru_cache(maxsize=128)
-def _validated_param_expression(expr: str) -> ast.Expression:
-    """Share immutable validated syntax across the existing scalar evaluations."""
+def _validated_param_expression(expr: str) -> Callable[[float], Any]:
+    """Share one validated expression across the existing scalar evaluations."""
     if "__" in expr:
         raise ValueError("dunder names are not allowed")
     tree = ast.parse(expr, mode="eval")
     _PARAM_EXPRESSION_VALIDATOR.visit(tree)
-    return tree
+    return _evaluator(tree)
 
 
 @lru_cache(maxsize=16384)
@@ -290,8 +311,7 @@ def _eval_text_param(text: str, p: float) -> float:
         pass
     expr = text.replace("^", "**")
     try:
-        tree = _validated_param_expression(expr)
-        return float(_eval_ast(tree, p))
+        return float(_validated_param_expression(expr)(p))
     except Exception as exc:
         # Name the reason when it is ours to give (an overflowing power, an
         # unknown name); arithmetic faults keep the plain message.
@@ -357,28 +377,48 @@ def _osse_undefined_message(z: float, p: float, a_deg: float, a0_deg: float) -> 
     )
 
 
-def _osse_radius(z: float, p: float, params: Mapping[str, Any], *, r0: float, a_deg: float, a0_deg: float) -> float:
+def _osse_radius_by_coverage(
+    z: float, p: float, params: Mapping[str, Any], *, r0: float, a0_deg: float
+) -> Callable[[float], float]:
+    """The OSSE radius at one station as a function of the coverage angle alone.
+
+    The search for a guiding curve's angle asks for dozens of angles at one
+    station. Everything else is worked out once, in the same order of
+    operations, so every radius keeps its last bit.
+    """
+
     L = eval_param(params.get("L"), p, 120.0)
     k = eval_param(params.get("k"), p, _DEFAULTS["k"])
     n = eval_param(params.get("n"), p, _DEFAULTS["n"])
     q = eval_param(params.get("q"), p, _DEFAULTS["q"])
     s = eval_param(params.get("s"), p, 0.0)
-    a = math.radians(a_deg)
-    a0 = math.radians(a0_deg)
+    without_coverage = (k * r0) ** 2 + 2 * k * r0 * z * math.tan(math.radians(a0_deg))
+    z_squared = z**2
+    terminated = not (z <= 0 or n <= 0 or q <= 0 or L <= 0)
+    term: float | None = None
 
-    radicand = (k * r0) ** 2 + 2 * k * r0 * z * math.tan(a0) + (z**2) * (math.tan(a) ** 2)
-    if radicand < 0.0:
-        raise control_refusal(_osse_undefined_message(z, p, a_deg, a0_deg), "Throat angle", "Increase Throat angle or shorten Horn length so the profile stays real through its full length.", message="The OSSE profile cannot form a real radius with this throat angle and length.")
-    base = math.sqrt(radicand)
-    base += r0 * (1 - k)
-    if z <= 0 or n <= 0 or q <= 0 or L <= 0:
-        return base
-    z_norm = q * z / L
-    if z_norm > 1.0:
-        term = s * L / q
-    else:
-        term = (s * L / q) * (1 - (1 - z_norm**n) ** (1 / n))
-    return base + term
+    def radius(a_deg: float) -> float:
+        nonlocal term
+        radicand = without_coverage + z_squared * (math.tan(math.radians(a_deg)) ** 2)
+        if radicand < 0.0:
+            raise control_refusal(_osse_undefined_message(z, p, a_deg, a0_deg), "Throat angle", "Increase Throat angle or shorten Horn length so the profile stays real through its full length.", message="The OSSE profile cannot form a real radius with this throat angle and length.")
+        base = math.sqrt(radicand)
+        base += r0 * (1 - k)
+        if not terminated:
+            return base
+        if term is None:
+            z_norm = q * z / L
+            if z_norm > 1.0:
+                term = s * L / q
+            else:
+                term = (s * L / q) * (1 - (1 - z_norm**n) ** (1 / n))
+        return base + term
+
+    return radius
+
+
+def _osse_radius(z: float, p: float, params: Mapping[str, Any], *, r0: float, a_deg: float, a0_deg: float) -> float:
+    return _osse_radius_by_coverage(z, p, params, r0=r0, a0_deg=a0_deg)(a_deg)
 
 
 def _osse_radius_curve(

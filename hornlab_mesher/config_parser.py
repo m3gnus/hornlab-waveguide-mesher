@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .errors import ConfigError, UserRefusal, ath_refusal
+from .errors import ConfigError, UserRefusal, ath_refusal, join_ath_refusals
 
 import ast
 import json
@@ -855,6 +855,19 @@ def _ath_mouth_places(config: Mapping[str, Any]) -> np.ndarray | None:
 
 def parse_text_config(content: str) -> dict[str, Any]:
     """Parse the text `.cfg` shape used by imported waveguide configs."""
+    held: list[UserRefusal] = []  # faults of a new ATH import that do not keep the rest from being judged
+    try:
+        config = _parse_text_config(content, held)
+    except ConfigError as exc:
+        if held:
+            raise join_ath_refusals([*held, exc] if isinstance(exc, UserRefusal) else held) from exc
+        raise
+    if held:
+        raise join_ath_refusals(held)
+    return config
+
+
+def _parse_text_config(content: str, held: list[UserRefusal]) -> dict[str, Any]:
     content = content.removeprefix("\ufeff")
     try:
         imported_geometry = text_uses_import_geometry(content)
@@ -897,7 +910,8 @@ def parse_text_config(content: str) -> dict[str, Any]:
 
         flat_form = not any(blocks.get(name) for name in _PROFILE_BLOCKS)
         axial_rule, ath_version = ath_axial_sampling_rule(content, flat_form=flat_form)
-        for key, value, note in read_ath_text_values(flat, blocks, legacy=axial_rule == ATH_AXIAL_LEGACY):
+        for key, value, note in read_ath_text_values(
+                flat, blocks, legacy=axial_rule == ATH_AXIAL_LEGACY, held=held):
             logger.warning("[hornlab-mesher] %s = %s: %s", key, value, note)
     # Only previously refused, fresh ATH inputs may acquire this construction.
     # Saved/native readers retain their existing interpretation and refusals.
@@ -1559,17 +1573,15 @@ def parse_text_config(content: str) -> dict[str, Any]:
         build_geometry_params(config)
     if imported_geometry and saved_geometry_version is None and ("morphTarget" in morph or gcurve):
         from .config_builder import build_geometry_params
-        from .profile_sampling import (validate_ath_corner_points_import, validate_ath_guiding_curve_import,
-                                       validate_ath_rectangle_import, validate_ath_rosse_rectangle_import)
+        from .profile_sampling import check_ath_corner_radius, validate_ath_import
+
+        corner_left_out = "Morph.CornerRadius" not in flat
         try:
             params = build_geometry_params(config)[0]
         except (ArithmeticError, ValueError):
-            params = None  # reported by the build, as before
-        if params is not None:
-            validate_ath_guiding_curve_import(params)
-            validate_ath_corner_points_import(params)
-            validate_ath_rosse_rectangle_import(params)
-            validate_ath_rectangle_import(params)
+            check_ath_corner_radius(morph, left_out=corner_left_out)  # the build reports the rest, as before
+        else:
+            validate_ath_import(params, corner_left_out=corner_left_out, known=held)
     if throat_controls is not None:
         from .adapter_controls import ath_import_config
         return ath_import_config(config, throat_controls, ath_version=ath_version)

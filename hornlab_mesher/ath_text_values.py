@@ -15,9 +15,10 @@ from __future__ import annotations
 import ast
 import math
 import re
-from typing import Mapping, MutableMapping, NamedTuple
+from contextlib import contextmanager
+from typing import Iterator, Mapping, MutableMapping, NamedTuple
 
-from .errors import ath_refusal
+from .errors import UserRefusal, ath_refusal, join_ath_refusals, with_remedy
 from .profile_morph import ATH_MAX_MORPH_FIXED_PART, ATH_MAX_MORPH_TARGET_MM, ATH_MIN_MORPH_RATE
 
 Note = tuple[str, str, str]
@@ -101,6 +102,11 @@ def _is_plain(value: str) -> bool:
     return _LEADING_NUMBER.fullmatch(value) is not None and "d" not in value.lower()
 
 
+def _is_whole_number(value: str) -> bool:
+    written = value.strip().strip('"').strip()
+    return _is_plain(written) and float(written).is_integer()
+
+
 def _formula_part(value: str) -> str:
     """The part ATH evaluates: up to ``--`` or a comma outside parentheses."""
     text = value.strip().strip('"').strip()
@@ -130,6 +136,7 @@ def check_ath_text_characters(content: str) -> None:
     takes the settings after it into that block.
     """
     blocks: list[str] = []
+    refusals: list[UserRefusal] = []
     for line in content.removeprefix("\ufeff").split("\n"):
         setting = line.split(";", 1)[0]
         name, equals, value = setting.partition("=")
@@ -145,9 +152,12 @@ def check_ath_text_characters(content: str) -> None:
             continue
         if any(ord(char) > 127 and (char.isspace() or char.isdigit()) or char in _INVISIBLE for char in setting):
             plain = "".join(" " if char.isspace() else "" if char in _INVISIBLE else char for char in setting)
-            raise ath_refusal(f"The line {' '.join(plain.split())} holds a space or digit that is not an ordinary one, which "
-                              "happens when text is pasted from a page or document. ATH does not read it as it looks. "
-                              "Type the line again")
+            refusals.append(ath_refusal(
+                f"The line {' '.join(plain.split())} holds a space or digit that is not an ordinary one, which "
+                "happens when text is pasted from a page or document. ATH does not read it as it looks. "
+                "Type the line again"))
+    if refusals:
+        raise join_ath_refusals(refusals)
 
 
 #: What ATH calculates with. Text the formula reader does not take at all keeps that reader's refusal.
@@ -207,7 +217,9 @@ def _formula_kinds(node: ast.AST, tested: bool = False) -> frozenset[str]:
     elif not (isinstance(node, ast.Constant) and type(node.value) in {int, float} or isinstance(node, ast.Name)):
         raise _NotOurs
     if tested and any(abs(value) < 1.0e-9 for value in _values(ast.unparse(node))):
-        raise _AthStopsHere("a 0 in front of and/or counts as a yes in ATH and as a no in this import; use a comparison there")
+        part = ast.unparse(node).replace("**", "^")
+        raise _AthStopsHere(f"ATH takes {part} in front of \"and\" or \"or\" for a yes also where it is 0, and this import takes "
+                            f"0 for a no. Write a comparison there, for example {part} > 0")
     return _NUMBER
 
 
@@ -251,6 +263,21 @@ def _check_formula(name: str, value: str) -> None:
 class _Reader:
     def __init__(self) -> None:
         self.notes: list[Note] = []
+        self.refusals: list[UserRefusal] = []
+
+    @contextmanager
+    def check(self, items: MutableMapping[str, str] | None = None, key: str = "") -> Iterator[None]:
+        """Keep a refusal and go on, so that one message names every fault of the text.
+
+        The refused setting is left out of ``items``: what comes after must not
+        judge it a second time.
+        """
+        try:
+            yield
+        except UserRefusal as refusal:
+            self.refusals.append(refusal)
+            if items is not None:
+                items.pop(key, None)
 
     def drop(self, items: MutableMapping[str, str], key: str, note: str, *, name: str | None = None) -> None:
         self.notes.append((name or key, items.pop(key), note))
@@ -310,10 +337,15 @@ class _Reader:
                 self.drop(items, key, f"ATH builds no {what} with {switch} = {state}, and does not read {key} then.")
 
 
+def largest_corner(side: float) -> float:
+    """The largest corner radius in tenths of a millimetre below half of a side."""
+    return max(1, math.ceil(5 * side) - 1) / 10
+
+
 def oversized_corner(corner: float, side_name: str, side: float, *, left_out: bool = False) -> str:
     written = " (ATH's value when it is left out)" if left_out else ""
     return (f"Morph.CornerRadius = {_format(corner)}{written} is more than half of {side_name}, and "
-            f"a match with ATH has not been shown for that. Use at most {_format(max(1, math.ceil(5 * side) - 1) / 10)}")
+            f"a match with ATH has not been shown for that. Use at most {_format(largest_corner(side))}")
 
 
 def _choice(items: Mapping[str, str], key: str) -> int:
@@ -338,13 +370,6 @@ def _read_morph(reader: _Reader, flat: MutableMapping[str, str]) -> None:
             reader.number(flat, key, limits)
     if "Morph.AllowShrinkage" in flat:
         reader.switch(flat, "Morph.AllowShrinkage")
-    if shape == 1:
-        corner = _leading_number(flat.get("Morph.CornerRadius", str(ATH_DEFAULT_CORNER_MM)))
-        for key in ("Morph.TargetWidth", "Morph.TargetHeight"):
-            side = _leading_number(flat.get(key, "0"))
-            if 0 < side < 2 * corner:
-                raise ath_refusal(oversized_corner(corner, f"{key} = {_format(side)}", side,
-                                               left_out="Morph.CornerRadius" not in flat))
 
 
 def _read_guiding_curve(reader: _Reader, flat: MutableMapping[str, str], formula: str) -> None:
@@ -353,8 +378,10 @@ def _read_guiding_curve(reader: _Reader, flat: MutableMapping[str, str], formula
         return
     kind = _choice(flat, "GCurve.Type")
     if kind not in {0, 1, 2}:
-        raise ath_refusal(f"GCurve.Type = {flat['GCurve.Type']} is not supported: ATH knows 0 (none), "
-                          "1 (superellipse) and 2 (superformula)")
+        with reader.check():
+            raise ath_refusal(f"GCurve.Type = {flat['GCurve.Type']} is not supported: ATH knows 0 (none), "
+                              "1 (superellipse) and 2 (superformula)")
+        return
     if formula == "R-OSSE":
         for key in keys:
             reader.drop(flat, key, "ATH uses no guiding curve on an R-OSSE horn.")
@@ -371,9 +398,11 @@ def _read_guiding_curve(reader: _Reader, flat: MutableMapping[str, str], formula
             reader.number(flat, key, limits)
     for key in ("GCurve.Width", "GCurve.AspectRatio"):
         if _leading_number(flat.get(key, "0" if key == "GCurve.Width" else "1")) <= 0:
-            raise ath_refusal(f"{key} must be above 0 while GCurve.Type is {kind}: ATH builds no horn without it")
+            with reader.check():
+                raise ath_refusal(f"{key} must be above 0 while GCurve.Type is {kind}: ATH builds no horn without it")
     if "GCurve.Dist" in flat:
-        reader.formula(flat, "GCurve.Dist")
+        with reader.check(flat, "GCurve.Dist"):
+            reader.formula(flat, "GCurve.Dist")
     if kind == 2:
         _read_superformula(reader, flat)
 
@@ -547,11 +576,14 @@ def _read_enclosure(reader: _Reader, flat: MutableMapping[str, str],
 
 def read_ath_text_values(
     flat: MutableMapping[str, str], blocks: MutableMapping[str, MutableMapping[str, str]],
-    *, legacy: bool = False,
+    *, legacy: bool = False, held: list[UserRefusal] | None = None,
 ) -> list[Note]:
     """Rewrite a fresh import in place to ATH's reading, and say what changed.
 
     ``legacy`` means that the file is one of ATH V2025-06 or earlier.
+
+    With ``held``, a file whose only faults are point counts is read on with the
+    counts that the refusals name, and the refusals go there instead.
 
     Each note is ``(setting, value as written, sentence)``. Applying this to
     its own result changes nothing.
@@ -596,56 +628,81 @@ def read_ath_text_values(
                 reader.drop(flat, key, f"ATH does not read {key} in a file without a profile block, and this "
                                        "import does not either.")
     for name, items in (("", flat), *(() if block is None else ((f"{block}.", profile),))):
-        for key, value in items.items():
+        for key, value in list(items.items()):
             if not name and key.startswith(("Mesh.", "Source.", "ABEC.", "Output.", "_")):
                 continue  # not of the wall
             if any(math.isinf(_leading_number(part)) for part in value.split(",")):
-                raise ath_refusal(f"{name}{key} = {value} is not a finite number")
+                with reader.check(items, key):
+                    raise ath_refusal(f"{name}{key} = {value} is not a finite number")
+    if _choice(flat, "Morph.TargetShape") != 1 and not _is_whole_number(flat.get("Mesh.CornerSegments", "0")):
+        reader.drop(flat, "Mesh.CornerSegments", "ATH uses Mesh.CornerSegments only for a rectangular mouth "
+                                                 "(Morph.TargetShape = 1), and does not use it here.")
     # ATH takes a whole number from the start of these; one that is written otherwise has no clear meaning.
-    for key in ("Mesh.AngularSegments", "Mesh.LengthSegments", "Mesh.CornerSegments"):
-        written = flat.get(key, "0").strip().strip('"').strip()
-        if not _is_plain(written) or not float(written).is_integer():
-            raise ath_refusal(f"{key} = {flat[key]} needs a whole number")
+    counts: list[UserRefusal] = []
+    for key, parameter, usual in (("Mesh.AngularSegments", "angularSegments", 64), ("Mesh.LengthSegments", "lengthSegments", 20),
+                                  ("Mesh.CornerSegments", "cornerSegments", 6)):
+        if not _is_whole_number(flat.get(key, "0")):
+            count = math.floor(min(_leading_number(flat[key]), 1000.0))
+            if count < 4:
+                count = usual
+            counts.append(with_remedy(ath_refusal(f"{key} = {flat[key]} needs a whole number, for example {count}"),
+                                      {parameter: count}))
+            flat[key] = str(count)
+    reader.refusals += counts
     if "Throat.Ext.Length" in flat:
         reader.number(flat, "Throat.Ext.Length", _Limits(0, 1000))
     radius_key = "Throat.Diameter" if block is None else "r0" if formula == "OSSE" else None
     if radius_key in profile:
         name = radius_key if block is None else f"{block}.{radius_key}"
-        start = _leading_number(profile[radius_key])
-        if start <= 0:
-            raise ath_refusal(f"{name} = {profile[radius_key]} must start with a number above 0: ATH reads only the "
-                              "number at the start")
-        reader.number(profile, radius_key, _Limits(1) if block is None else _Limits(), name=name)
+        with reader.check(profile, radius_key):
+            if _leading_number(profile[radius_key]) <= 0:
+                raise ath_refusal(f"{name} = {profile[radius_key]} must start with a number above 0: ATH reads only the "
+                                  "number at the start")
+            reader.number(profile, radius_key, _Limits(1) if block is None else _Limits(), name=name)
     for key in _TOP_FORMULAS:
         if key in flat:
-            reader.formula(flat, key)
+            with reader.check(flat, key):
+                reader.formula(flat, key)
     for key in _FLAT_FORMULAS if block is None else _BLOCK_FORMULAS[formula]:
         if key in profile:
-            reader.formula(profile, key, name=key if block is None else f"{block}.{key}")
+            with reader.check(profile, key):
+                reader.formula(profile, key, name=key if block is None else f"{block}.{key}")
 
     if arc:
         _read_circular_arc(reader, flat)
     shape = "OS.k" if block is None else "k"
-    if formula == "OSSE" and min(_values(profile.get(shape, "1")), default=1.0) < _BELOW_ZERO:
-        raise ath_refusal(f"{shape if block is None else f'{block}.{shape}'} = {profile[shape]} is below 0 at some angle: "
-                          "ATH then starts the horn wider than its throat, and this import does not build that. Use 0 or more")
-    if any(abs(angle) >= 90 for angle in _values(flat.get("Throat.Ext.Angle", "0"))):
-        raise ath_refusal(f"Throat.Ext.Angle = {flat['Throat.Ext.Angle']} must stay between -90 and 90 degrees")
-    if (formula == "R-OSSE" and _choice(flat, "Morph.TargetShape") == 1
-            and min(_values(profile.get("b", "0.4")), default=0.0) < _BELOW_ZERO):
-        raise ath_refusal(f"{block}.b = {profile['b']} is below 0, and a match with ATH has not been shown for that "
-                          "together with a rectangular mouth; use 0 or more, or remove Morph.TargetShape")
-    if legacy or block is None:
-        _read_newer_settings(reader, flat, None if block is None else (block, profile))
-    _read_morph(reader, flat)
+    with reader.check():
+        if formula == "OSSE" and min(_values(profile.get(shape, "1")), default=1.0) < _BELOW_ZERO:
+            raise ath_refusal(f"{shape if block is None else f'{block}.{shape}'} = {profile[shape]} is below 0 at some angle: "
+                              "ATH then starts the horn wider than its throat, and this import does not build that. Use 0 or more")
+    with reader.check():
+        if any(abs(angle) >= 90 for angle in _values(flat.get("Throat.Ext.Angle", "0"))):
+            raise ath_refusal(f"Throat.Ext.Angle = {flat['Throat.Ext.Angle']} must stay between -90 and 90 degrees")
+    with reader.check():
+        if (formula == "R-OSSE" and _choice(flat, "Morph.TargetShape") == 1
+                and min(_values(profile.get("b", "0.4")), default=0.0) < _BELOW_ZERO):
+            raise ath_refusal(f"{block}.b = {profile['b']} is below 0, and a match with ATH has not been shown for that "
+                              "together with a rectangular mouth; use 0 or more")
+    with reader.check():
+        if legacy or block is None:
+            _read_newer_settings(reader, flat, None if block is None else (block, profile))
+    with reader.check():
+        _read_morph(reader, flat)
     _read_guiding_curve(reader, flat, formula)
-    _constant(flat, "Scale", "Scale", positive=True)
-    _constant(flat, "Scale.Z", "Scale.Z", positive=True)
+    for key in ("Scale", "Scale.Z"):
+        with reader.check():
+            _constant(flat, key, key, positive=True)
     for key in ("s1", "s2") if block is not None else ():
-        _constant(profile, key, key if block is None else f"{block}.{key}")
-    if formula == "R-OSSE":
-        _constant(profile, "tmax", f"{block}.tmax", positive=True)
-    elif min(_values(flat.get("Slot.Length", "0")), default=0.0) < _BELOW_ZERO:
-        raise ath_refusal(f"Slot.Length = {flat['Slot.Length']} is below 0, and a match with ATH has not been shown "
-                          "for that on an OSSE horn; use 0 or more")
+        with reader.check():
+            _constant(profile, key, f"{block}.{key}")
+    with reader.check():
+        if formula == "R-OSSE":
+            _constant(profile, "tmax", f"{block}.tmax", positive=True)
+        elif min(_values(flat.get("Slot.Length", "0")), default=0.0) < _BELOW_ZERO:
+            raise ath_refusal(f"Slot.Length = {flat['Slot.Length']} is below 0, and a match with ATH has not been shown "
+                              "for that on an OSSE horn; use 0 or more")
+    if held is not None and reader.refusals == counts:
+        held += counts
+    elif reader.refusals:
+        raise join_ath_refusals(reader.refusals)
     return reader.notes

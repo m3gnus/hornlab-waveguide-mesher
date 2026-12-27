@@ -1,5 +1,5 @@
 from __future__ import annotations
-from .errors import ath_refusal, control_refusal
+from .errors import ath_refusal, control_refusal, with_remedy
 
 import json
 import math
@@ -191,7 +191,7 @@ def _osse_slot_radii(params: Mapping[str, Any], p: float, slot_len: float) -> tu
         int(round(eval_param(params.get("gcurveType"), p, 0.0))) in {1, 2}
         and eval_param(params.get("gcurveWidth"), p, 0.0) > 0.0
     ):
-        raise control_refusal("Imported Slot.Length with an active guiding curve has no qualified construction", 'Straight slot length', 'Clear Straight slot length or turn Guiding curve off.', message='Imported straight slots cannot be combined with an active guiding curve.')
+        raise with_remedy(control_refusal("Imported Slot.Length with an active guiding curve has no qualified construction", 'Straight slot length', 'Clear Straight slot length or turn Guiding curve off.', message='Imported straight slots cannot be combined with an active guiding curve.'), {"slotLength": 0.0})
     slope = math.tan(_deg(params.get("a0"), p, 15.5)) if imported else 0.0
     main_radius = r0 + slot_len * slope
     if slot_len > 0.0 and (not math.isfinite(main_radius) or min(r0, main_radius) <= 0.0):

@@ -1,11 +1,12 @@
 from __future__ import annotations
-from .errors import UserRefusal, ath_refusal, control_refusal
+from .errors import UserRefusal, ath_refusal, control_refusal, join_ath_refusals, revise_remedy, with_remedy
 
 import functools
 import logging
 import math
 import re
-from typing import Any, Mapping, NamedTuple, Sequence
+import unicodedata
+from typing import Any, Callable, Mapping, NamedTuple, Sequence
 
 import numpy as np
 
@@ -48,6 +49,7 @@ from .profile_formulas import (
     _rosse_tmax,
 )
 from .profile_morph import (
+    ATH_MAX_MORPH_FIXED_PART,
     _continuous_morph_start,
     _guiding_curve_type,
     _guiding_curve_active,
@@ -88,6 +90,8 @@ ACOUSTIC_MORPH_DIMENSIONS_KEY = "_acousticMorphHalfDimensions"
 ACOUSTIC_MORPH_ANGLE_MAP_KEY = "_acousticMorphAngleMap"
 # A list the import check hands to the grid builder, to learn where ATH's mouth hangs on a rounding error.
 _IMPORT_CHECK_KEY = "_athImportCheck"
+# Set beside it when the grid holds only the ends of the wall: what needs the rows between is then left open.
+_IMPORT_CHECK_MOUTH_ONLY_KEY = "_athImportCheckMouthOnly"
 ACOUSTIC_EXTENSION_SEGMENTS_KEY = "_acousticExtensionSegments"
 ACOUSTIC_AXIAL_STATIONS_KEY = "_acousticAxialStations"
 # The normalised station where an imported R-OSSE morph built ATH's way starts
@@ -1063,7 +1067,15 @@ def _raw_radial_grid(
                       and not _is_static_number(params.get("rot")))
     ath_turn = math.tau if (uses_v5_text_import_geometry(params)
                             and _normalise_quadrants(params.get("quadrants", "1234")) == "14") else 0.0
+    # A horn that is the same all around has one meridian; it is worked out once.
+    same_all_around = (formula in {"OSSE", "R-OSSE"} and radial_steps is None and circular_section
+                       and not _varies_around_the_axis(params))
     for i, phi in enumerate(evaluation_angles):
+        if same_all_around and i:
+            raw_radials[i] = curve_radius * _superellipse_scale(
+                float(phi) + (ath_turn if phi < 0.0 else 0.0), exponent, aspect_ratio)
+            z_values[i] = curve_z
+            continue
         # ATH samples 0 to 2*pi, so a formula never sees a negative azimuth.
         phi_value = float(phi) + (ath_turn if phi < 0.0 else 0.0)
         if rotation_moves:
@@ -1326,6 +1338,39 @@ def _depth_is_constant(depths: Any) -> bool:
     return bool(np.ptp(depths) <= 1.0e-9 * max(1.0, float(np.max(np.abs(depths)))))
 
 
+def _depends_on_azimuth(value: Any) -> bool:
+    # The formula reader takes a wide or a slanted p for a p too.
+    return isinstance(value, str) and re.search(r"\bp\b", unicodedata.normalize("NFKC", value)) is not None
+
+
+def _same_all_around(params: Mapping[str, Any], names: Mapping[str, str], solved: Callable[[dict[str, Any]], bool],
+                     otherwise: str) -> tuple[str, dict[str, Any]]:
+    """The fewest of ``names`` to write as one number, each its value at p = 0, for ``solved`` to hold."""
+
+    level = {}
+    for key in names:
+        if _depends_on_azimuth(params.get(key)):
+            try:
+                level[key] = float(f"{eval_param(params[key], 0.0):.10g}")
+            except (ArithmeticError, ValueError):
+                return otherwise, {}
+    for settings in (*({key: value} for key, value in level.items()), level):
+        try:
+            if settings and solved({**params, **settings}):
+                return "Set " + " and ".join(f"“{names[key]}” to {value:.10g}" for key, value in settings.items()), settings
+        except (ArithmeticError, ValueError):
+            continue
+    return otherwise, {}
+
+
+def _level_rosse_depth(params: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    keys = (*_ROSSE_BODY_KEYS, "tmax")
+    return _same_all_around(
+        params, {key: f"R-OSSE.{key}" for key in keys},
+        lambda trial: _depth_is_constant(_rosse_search_depths(trial)) and not _depends_on_azimuth(trial.get("tmax")),
+        "Make the depth the same all around the mouth")
+
+
 def _rosse_rectangle_refusal(reason: str, remedy: str, *, plain_reason: str | None = None) -> UserRefusal:
     # ``plain_reason`` spells settings in words: a client that maps setting
     # names in the diagnostic to general help would hide this specific reason.
@@ -1373,16 +1418,18 @@ def _require_ath_rosse_rectangle(params: Mapping[str, Any]) -> None:
             "Use expressions that are valid for every angle p, or make the depth the same all around the mouth, then "
             "try again.") from exc
     if len(depths) != 1:
-        raise _rosse_rectangle_refusal(
+        level, settings = _level_rosse_depth(params)
+        raise with_remedy(_rosse_rectangle_refusal(
             f"Its depth changes from about {min(depths):.6g} to {max(depths):.6g} mm around the mouth, and ATH builds no "
             "rectangle unless the depth rounds to the same whole millimetre everywhere.",
-            "Make the depth the same all around the mouth, or remove “Morph.TargetShape”, then try again.")
+            f"{level}, or remove “Morph.TargetShape”, then try again."), settings)
     if unproven:
+        level, settings = _level_rosse_depth(params)
         reason = "Its depth changes around the mouth, and a match with ATH has not been shown together with {}."
-        raise _rosse_rectangle_refusal(
+        raise with_remedy(_rosse_rectangle_refusal(
             reason.format(", ".join(f"“{name}”" for name, _words in unproven)),
-            "Remove the named settings, or make the depth the same all around the mouth, then try again.",
-            plain_reason=reason.format(", ".join(words for _name, words in unproven)))
+            f"{level}, or remove the named settings, then try again.",
+            plain_reason=reason.format(", ".join(words for _name, words in unproven))), settings)
 
 
 def _require_ath_osse_morph(params: Mapping[str, Any]) -> None:
@@ -1396,11 +1443,15 @@ def _require_ath_osse_morph(params: Mapping[str, Any]) -> None:
     except (ArithmeticError, ValueError):
         return  # reported by the build itself
     if not _depth_is_constant(lengths):
-        raise UserRefusal(
+        level, settings = _same_all_around(
+            params, {"L": "L", "slotLength": "Slot.Length"},
+            lambda trial: _depth_is_constant([osse_length_config(trial, p)[1] for p in _ROSSE_DEPTH_AZIMUTHS]),
+            "Use one number for “L” and “Slot.Length”")
+        raise with_remedy(UserRefusal(
             "ATH text",
             f"This OSSE morph cannot be built as ATH builds it. The horn length changes from about {min(lengths):.6g} "
             f"to {max(lengths):.6g} mm around the mouth, and ATH builds no morph unless it is the same everywhere.",
-            "Use one number for “L” and “Slot.Length”, or remove “Morph.TargetShape”, then try again.")
+            f"{level}, or remove “Morph.TargetShape”, then try again."), settings)
 
 
 def _ath_builds_rosse_morph(params: Mapping[str, Any], z_values: np.ndarray) -> bool:
@@ -1435,7 +1486,28 @@ def _ath_builds_rosse_morph(params: Mapping[str, Any], z_values: np.ndarray) -> 
     return True
 
 
-def validate_ath_rosse_rectangle_import(params: Mapping[str, Any]) -> None:
+class _ImportCheckGrid(NamedTuple):
+    grid: dict[str, Any] | None
+    #: Why the mouth is uncertain, with the settings of the remedy.
+    uncertain: tuple[str, dict[str, Any]] | None
+    fault: Exception | None
+
+
+def _import_check_grid(params: Mapping[str, Any], *, length_segments: int | None = None) -> _ImportCheckGrid:
+    """The wall of the whole unscaled horn before ``Rot``, as ATH morphs it, and what is uncertain about its mouth."""
+
+    uncertain: list[Any] = []
+    checked = {**params, "wallThickness": 0.0, "scale": 1.0, "rot": 0.0, "quadrants": 1234, _IMPORT_CHECK_KEY: uncertain}
+    if length_segments is not None:
+        checked.update(lengthSegments=length_segments, **{_IMPORT_CHECK_MOUTH_ONLY_KEY: True})
+    try:
+        grid = build_point_grid_arrays(checked)
+    except (ArithmeticError, ValueError) as exc:
+        return _ImportCheckGrid(None, None, exc)
+    return _ImportCheckGrid(grid, uncertain[0] if uncertain else None, None)
+
+
+def _check_rosse_rectangle(params: Mapping[str, Any], whole: Callable[[], _ImportCheckGrid]) -> None:
     """Refuse, at import, a varying-depth R-OSSE Rectangle not shown to match ATH.
 
     ``params`` come from ``build_geometry_params`` on the authored config. The
@@ -1444,47 +1516,47 @@ def validate_ath_rosse_rectangle_import(params: Mapping[str, Any]) -> None:
     sampling, so only the import checks it, never a refined grid.
     """
 
-    if (params.get("type") != "R-OSSE" or not uses_v4_text_import_geometry(params)
-            or _morph_target_shape(params, 0.0) != 1):
+    if params.get("type") != "R-OSSE" or _morph_target_shape(params, 0.0) != 1:
         return
     # Judge the whole circle; fall back to the authored part when only that
     # part of the horn can be evaluated.
-    grid = None
-    # Fresh imports are rotated after the morph, which sees the horn as it was.
-    body = {**params, "rot": 0.0} if uses_v5_text_import_geometry(params) else params
-    for quadrants in (1234, params.get("quadrants", 1234)):
+    grid, _uncertain, fault = whole()
+    if isinstance(fault, UserRefusal) and fault.field == "ATH text":
+        raise fault
+    if grid is None:
         try:
-            grid = build_point_grid_arrays({**body, "wallThickness": 0.0, "scale": 1.0, "quadrants": quadrants})
-            break
+            grid = build_point_grid_arrays({**params, "rot": 0.0, "wallThickness": 0.0, "scale": 1.0})
         except (ArithmeticError, ValueError) as exc:
             if isinstance(exc, UserRefusal) and exc.field == "ATH text":
                 raise
-    if grid is None:
-        if _body_depth_is_constant(params):
-            return  # not this check's concern; the build reports it
-        raise _rosse_rectangle_refusal(
-            "Its depth changes around the mouth, and this target could not be built on it.",
-            "Set “Morph.AllowShrinkage” to 1, enlarge “Morph.TargetWidth” and “Morph.TargetHeight”, or make the depth "
-            "the same all around the mouth, then try again.")
+            if _body_depth_is_constant(params):
+                return  # not this check's concern; the build reports it
+            if isinstance(exc, UserRefusal):
+                raise  # it names the setting that stops the wall
+            level, settings = _level_rosse_depth(params)
+            raise with_remedy(_rosse_rectangle_refusal(
+                "Its depth changes around the mouth, and this target could not be built on it.",
+                f"{level}, then try again."), settings) from exc
     z = np.asarray(grid["inner_grid"], dtype=np.float64)[..., 2]
     if _depth_is_constant(z.max(axis=1)):
         return
-    fixed = ath_morph_fixed_part(params, 0.0)
     factor = float(params.get("athAxialScale", 1.0))
-    starts = set()
-    for row, phi in zip(z, grid["angle_list"]):
-        candidates = [] if uses_v5_text_import_geometry(params) else [row.max()]
-        if uses_v5_text_import_geometry(params) or np.argmax(row) < len(row) - 1:  # the rows straddle the true maximum
-            candidates.append(ath_rosse_search_depth(params, float(phi)) * factor)
-        # ATH's own tie-break is unknown: it split at 0.0002 from the limit.
-        for depth in candidates:
-            for limit in ((fixed - 5.0e-4, fixed + 5.0e-4) if fixed > 0.0 else (fixed,)):
-                starts.add(max(1, int(np.argmax(row / depth >= limit))))
-    if len(starts) != 1:
-        raise _rosse_rectangle_refusal(
-            "Its depth changes around the mouth, and the start of the morph falls between two mesh rows, "
-            "where a match with ATH has not been shown.",
-            "Change “Morph.FixedPart” or “Mesh.LengthSegments” slightly, then try again.")
+    shares = [row / (ath_rosse_search_depth(params, float(phi)) * factor) for row, phi in zip(z, grid["angle_list"])]
+
+    def starts_on_one_row(fixed: float, margin: float = 2.0e-3) -> bool:
+        # ATH's own tie-break is unknown: it split up to 0.001 from the limit, and never from 0.0015 on.
+        limits = (fixed - margin, fixed + margin) if fixed > 0.0 else (fixed,)
+        return len({max(1, int(np.argmax(share >= limit))) for share in shares for limit in limits}) == 1
+
+    fixed = ath_morph_fixed_part(params, 0.0)
+    if starts_on_one_row(fixed):
+        return
+    near = (round(fixed + sign * step / 1000.0, 3) for step in range(1, 1000) for sign in (1, -1))
+    other = next((value for value in near if 0.0 < value <= ATH_MAX_MORPH_FIXED_PART and starts_on_one_row(value, 4.0e-3)), 0.0)
+    raise with_remedy(_rosse_rectangle_refusal(
+        "Its depth changes around the mouth, and the start of the morph falls between two mesh rows, "
+        "where a match with ATH has not been shown.",
+        f"Set “Morph.FixedPart” to {other:g}, then try again."), {"morphFixed": other})
 
 
 def _with_whole_mouth(params: Mapping[str, Any], formula: str, quadrants: str) -> Mapping[str, Any]:
@@ -1517,13 +1589,12 @@ def _with_whole_mouth(params: Mapping[str, Any], formula: str, quadrants: str) -
 _GUIDED_MOUTH_MM = 5.0e-5
 #: The same for an OSSE mouth without a guiding curve, which is exact but for its last digits.
 _FREE_MOUTH_MM = 1.0e-10
-#: Two half sizes nearer than this are the same size.
-_SAME_HALF_MM = 1.0e-9
+#: Half sizes nearer than this count as equal: ATH's wall for a smaller difference has not been met every time.
+_SAME_HALF_MM = 1.0e-5
 
 
 def _varies_around_the_axis(params: Mapping[str, Any]) -> bool:
-    return _guiding_curve_active(params, 0.0) or any(
-        isinstance(value, str) and re.search(r"\bp\b", value) for value in params.values())
+    return _guiding_curve_active(params, 0.0) or any(map(_depends_on_azimuth, params.values()))
 
 
 def _any_of(values: Any) -> str:
@@ -1531,14 +1602,15 @@ def _any_of(values: Any) -> str:
 
 
 def _why_ath_mouth_is_uncertain(params: Mapping[str, Any], raw: tuple[float, float], asked: tuple[float, float],
-                                built: tuple[float, float], margin: float | None, uneven: bool) -> str | None:
+                                built: tuple[float, float], margin: float | None, uneven: bool) -> tuple[str, dict[str, Any]] | None:
     """Why ATH builds no wall on this mouth rectangle, or one that hangs on the last digits of its arithmetic.
 
     ``raw``, ``asked`` and ``built`` are the half sizes of the bare mouth, of
     its target and of the enlarged target. ``margin`` is how far the bare mouth
     stands out of the target where ATH looks (below 0 inside it; None when it
     may shrink), and ``uneven`` whether an enlarged mouth is another one because
-    ATH then mirrors its first quarter.
+    ATH then mirrors its first quarter. The answer comes with the settings its
+    remedy names, as the builder calls them.
     """
     names, keys = ("Morph.TargetWidth", "Morph.TargetHeight"), ("morphWidth", "morphHeight")
     guided = _guiding_curve_active(params, 0.0)
@@ -1546,32 +1618,37 @@ def _why_ath_mouth_is_uncertain(params: Mapping[str, Any], raw: tuple[float, flo
     if guided or _normalise_formula(params.get("type")) == "OSSE":
         # An R-OSSE mouth is exact (R = 150), and ATH takes the next millimetre.
         within = _GUIDED_MOUTH_MM if guided else _FREE_MOUTH_MM
-        missing = [(name, 2 * round(extent)) for name, key, extent in zip(names, keys, raw)
+        missing = [(name, key, 2 * round(extent)) for name, key, extent in zip(names, keys, raw)
                    if eval_param(params.get(key), 0.0, 0.0) <= 0.0 and abs(extent - round(extent)) < within]
         if missing:
-            left_out = _any_of(name for name, _size in missing)
-            sizes = _any_of(str(size) for _name, size in missing)
-            advice = [size + 2 for _name, size in missing]
+            left_out = _any_of(name for name, _key, _size in missing)
+            sizes = _any_of(str(size) for _name, _key, size in missing)
+            advice = [size + 2 for _name, _key, size in missing]
             if len(advice) == 2 and advice[0] == advice[1] and _ath_quarter_intervals(params)[1] & 1:
                 advice[1] += 2  # two equal sides would have to share an odd number of points
             return (f"{left_out} {'are' if len(missing) > 1 else 'is'} not given, and the "
                     f"{'guiding curve makes the mouth' if guided else 'mouth is'} exactly {sizes} mm. A rounding error then decides "
-                    f"whether ATH takes {_any_of(f'{size} or {size + 2}' for _name, size in missing)} mm. "
-                    f"Give {_any_of(f'{name} a value, for example {size}' for (name, _size), size in zip(missing, advice))}")
-    if corner > min(asked) + _SAME_HALF_MM:
-        from .ath_text_values import oversized_corner
+                    f"whether ATH takes {_any_of(f'{size} or {size + 2}' for _name, _key, size in missing)} mm. "
+                    f"Give {_any_of(f'{name} a value, for example {size}' for (name, _key, _size), size in zip(missing, advice))}",
+                    {key: size for (_name, key, _size), size in zip(missing, advice)})
+    if corner > min(asked):
+        from .ath_text_values import largest_corner, oversized_corner
 
-        return oversized_corner(corner, f"the {2.0 * min(asked):.4g} mm mouth", 2.0 * min(asked))
+        return (oversized_corner(corner, f"the {2.0 * min(asked):.4g} mm mouth", 2.0 * min(asked)),
+                {"morphCorner": largest_corner(2.0 * min(asked))})
     if corner >= max(asked) - _SAME_HALF_MM:
+        smaller = f"{corner - 0.01:.10g}"
         return (f"Morph.CornerRadius = {corner:.10g} is half of both sides of the mouth, and ATH builds no wall then. "
-                f"Use {corner - 0.01:.10g} or less, or make one side longer")
+                f"Use {smaller} or less", {"morphCorner": float(smaller)})
     if guided and uneven and margin is not None and abs(margin) < _GUIDED_MOUTH_MM:
         # A little wider or narrower is enough; the next whole number is easy to read.
         on_curve = [index for index in (0, 1) if abs(asked[index] - raw[index]) < _GUIDED_MOUTH_MM] or [0, 1]
+        beyond = {index: math.floor(2.0 * asked[index] + 0.01) + 1 for index in on_curve}
         return (f"{_any_of(names[index] for index in on_curve)} {'put' if len(on_curve) > 1 else 'puts'} the mouth exactly on the "
                 "guiding curve of a horn that is not the same on both sides. A rounding error then decides whether ATH mirrors "
                 "one quarter of it. Set "
-                + _any_of(f"{names[index]} to {math.floor(2.0 * asked[index] + 0.01) + 1}" for index in on_curve))
+                + _any_of(f"{names[index]} to {size}" for index, size in beyond.items()),
+                {keys[index]: size for index, size in beyond.items()})
     touches = guided and min(abs(built[0] - raw[0]), abs(built[1] - raw[1])) < _GUIDED_MOUTH_MM
     nearly = abs(built[0] - built[1])
     # A horn that is the same all around is enlarged on its axes. Equal targets then grow by exactly as much,
@@ -1580,13 +1657,17 @@ def _why_ath_mouth_is_uncertain(params: Mapping[str, Any], raw: tuple[float, flo
     enlarged = (margin is not None and max(built[0] - asked[0], built[1] - asked[1]) > 0.0
                 and (_varies_around_the_axis(params)
                      or unequal and _normalise_formula(params.get("type")) == "OSSE"))
-    if not (nearly > _SAME_HALF_MM or touches or enlarged) or nearly > 2.0 * _GUIDED_MOUTH_MM:
+    # What an enlarged mouth takes from a guiding curve is only as exact as the curve.
+    same = 2.0 * _GUIDED_MOUTH_MM if guided and (touches or enlarged) else _SAME_HALF_MM
+    # An enlarged mouth keeps the walls that its target chose.
+    nearly_asked = 0.0 < abs(asked[0] - asked[1]) <= _SAME_HALF_MM
+    if not nearly_asked and (not (nearly > 0.0 or touches or enlarged) or nearly > same):
         return None
     corner_intervals, side_intervals = _ath_quarter_intervals(params)
     if side_intervals & 1:
         return ("The corners of the mouth (Mesh.CornerSegments) leave an odd number of points for two equal sides, and a "
-                f"rounding error decides which side ATH gives the extra one. Set Mesh.CornerSegments to {corner_intervals + 2}"
-                + ("" if unequal else ", or make Morph.TargetWidth and Morph.TargetHeight differ"))
+                f"rounding error decides which side ATH gives the extra one. Set Mesh.CornerSegments to {corner_intervals + 2}",
+                {"cornerSegments": corner_intervals + 2})
     return None
 
 
@@ -1595,31 +1676,48 @@ def _ath_quarter_intervals(params: Mapping[str, Any]) -> tuple[int, int]:
     return ath_quarter_intervals(_morph_quadrant_budget(params, _sampling_angular_segments(params)), corner_segments)
 
 
-def validate_ath_corner_points_import(params: Mapping[str, Any]) -> None:
-    """Refuse, at import, a rectangle whose corners take more points than a quarter of the mouth has."""
+def check_ath_corner_radius(values: Mapping[str, Any], *, left_out: bool = False) -> None:
+    """Refuse a corner radius of more than half of a target side the file gives."""
+
+    from .ath_text_values import ATH_DEFAULT_CORNER_MM, largest_corner, oversized_corner
+
+    if _morph_target_shape(values, 0.0) != 1:
+        return
+    corner = eval_param(values.get("morphCorner"), 0.0, ATH_DEFAULT_CORNER_MM)
+    sides = [(eval_param(values.get(key), 0.0, 0.0), name)
+             for name, key in (("Morph.TargetWidth", "morphWidth"), ("Morph.TargetHeight", "morphHeight"))]
+    side, name = min(((side, name) for side, name in sides if side > 0.0), default=(math.inf, ""), key=lambda given: given[0])
+    if side < 2.0 * corner:
+        raise with_remedy(ath_refusal(oversized_corner(corner, f"{name} = {side:.15g}", side, left_out=left_out)),
+                           {"morphCorner": largest_corner(side)})
+
+
+def _check_corner_points(params: Mapping[str, Any]) -> None:
+    """Refuse a rectangle whose corners take more points than a quarter of the mouth has."""
 
     if _morph_target_shape(params, 0.0) != 1:
         return
     corner_points, left_for_sides = _ath_quarter_intervals(params)
     if left_for_sides < 0:
-        raise ath_refusal(
+        enough = 8 * math.ceil(corner_points / 2)
+        raise with_remedy(ath_refusal(
             f"Each corner of the mouth takes {corner_points} intervals (Mesh.CornerSegments), but Mesh.AngularSegments leaves "
             "fewer for a quarter of the mouth. ATH then writes a broken mouth. "
-            f"Set Mesh.AngularSegments to {8 * math.ceil(corner_points / 2)} or more")
+            f"Set Mesh.AngularSegments to {enough} or more"), {"angularSegments": enough})
 
 
-def validate_ath_guiding_curve_import(params: Mapping[str, Any]) -> None:
-    """Refuse, at import, a guiding curve that no coverage angle reaches. ATH then writes no wall."""
+def _guiding_curve_reach(params: Mapping[str, Any], around: int) -> tuple[float, float] | None:
+    """How much wider (1 or more) or narrower (1 or less) the guiding curve must be for ATH to find every angle.
 
-    if _normalise_formula(params.get("type")) != "OSSE" or not _guiding_curve_active(params, 0.0):
-        return
-    around = max(256, _sampling_angular_segments(params))
+    None when some angle around the horn cannot be worked out at all.
+    """
+
     wider, narrower = 1.0, 1.0
     for phi in np.linspace(0.0, 2.0 * math.pi, around, endpoint=False):
         try:
             solved = osse_coverage_inversion(params, float(phi))
         except (ArithmeticError, ValueError):
-            return  # not this check's concern; the build reports it
+            return None
         if solved is None or solved.target_radius <= 0.0:
             continue
         ratio = solved.achieved_radius / solved.target_radius
@@ -1628,31 +1726,131 @@ def validate_ath_guiding_curve_import(params: Mapping[str, Any]) -> None:
             wider = max(wider, ratio * (1.0 + 1.0e-6))
         elif abs(solved.achieved_radius - solved.target_radius) > 1.0e-3 or not math.isfinite(ratio):
             narrower = min(narrower, ratio if math.isfinite(ratio) else 0.0)
+    return wider, narrower
+
+
+def _reachable_guide_width(params: Mapping[str, Any], width: float, around: int) -> int | None:
+    """A whole width near ``width`` that ATH can reach all around and that gives a wall, found by trying."""
+
+    for step in range(1, 61):
+        for factor in (1.25**step, 1.25**-step):
+            other = math.ceil(width * factor)
+            trial = {**params, "gcurveWidth": other}
+            if (other != width and _guiding_curve_reach(trial, 16) == (1.0, 1.0) == _guiding_curve_reach(trial, around)
+                    and _import_check_grid({**trial, "morphTarget": 0}).fault is None):
+                return other
+    return None
+
+
+def _check_guiding_curve(params: Mapping[str, Any]) -> None:
+    """Refuse a guiding curve that no coverage angle reaches. ATH then writes no wall."""
+
+    if _normalise_formula(params.get("type")) != "OSSE" or not _guiding_curve_active(params, 0.0):
+        return
+    around = max(256, _sampling_angular_segments(params))
+    reach = _guiding_curve_reach(params, around)
+    if reach is None:
+        return  # not this check's concern; the build reports it
+    wider, narrower = reach
     width = eval_param(params.get("gcurveWidth"), 0.0, 0.0)
     if wider > 1.0:
-        raise ath_refusal(
+        enough = math.floor(width * wider + 0.01) + 1
+        raise with_remedy(ath_refusal(
             f"GCurve.Width = {width:.10g} is too narrow for this horn: even with a coverage angle of 0 the wall lies outside the "
-            f"guiding curve, and ATH builds no wall. Set GCurve.Width to {math.floor(width * wider + 0.01) + 1} or more, or make "
-            "L, s or r0 smaller")
+            f"guiding curve, and ATH builds no wall. Set GCurve.Width to {enough} or more"), {"gcurveWidth": enough})
     if narrower < 1.0:
-        raise ath_refusal(
-            f"GCurve.Width = {width:.10g} cannot be reached by any coverage angle below 90 degrees. Make the guiding curve "
-            "narrower or L larger")
+        other = _reachable_guide_width(params, width, around)
+        text = f"GCurve.Width = {width:.10g} cannot be reached by any coverage angle below 90 degrees. "
+        if other is None:
+            raise ath_refusal(text + "Remove the GCurve settings, or give the horn a mouth nearer to that width")
+        raise with_remedy(ath_refusal(text + f"Set GCurve.Width to {other}"), {"gcurveWidth": other})
 
 
-def validate_ath_rectangle_import(params: Mapping[str, Any]) -> None:
-    """Refuse, at import, a mouth rectangle that ATH does not build or leaves to a rounding error."""
+def _check_mouth_rectangle(params: Mapping[str, Any], whole: Callable[[], _ImportCheckGrid]) -> None:
+    """Refuse a mouth rectangle that ATH does not build or leaves to a rounding error."""
 
     if _morph_target_shape(params, 0.0) != 1:
         return
-    chance: list[str] = []
+    if _normalise_formula(params.get("type")) == "OSSE" and params.get("zMapPoints") is None:
+        # The throat and the mouth settle it for nearly every file; only a doubt needs all the rows between.
+        ends = _import_check_grid(params, length_segments=1)
+        if ends.fault is None and ends.uncertain is None:
+            return
+    _grid, uncertain, _fault = whole()  # a wall that cannot be built is reported by the build
+    if uncertain is not None:
+        reason, remedy = uncertain
+        raise with_remedy(ath_refusal(reason), remedy)
+
+
+def _check_build(params: Mapping[str, Any]) -> None:
+    """Raise what the build of this file refuses by the name of a setting; the import alone leaves it to the build."""
+
     try:
-        build_point_grid_arrays({**params, "wallThickness": 0.0, "scale": 1.0, "rot": 0.0, "quadrants": 1234,
-                                 _IMPORT_CHECK_KEY: chance})
+        build_point_grid_arrays(params)
+    except UserRefusal:
+        raise
     except (ArithmeticError, ValueError):
-        return  # not this check's concern; the build reports it
-    if chance:
-        raise ath_refusal(chance[0])
+        pass
+
+
+def _refused_by_build(params: Mapping[str, Any]) -> UserRefusal | None:
+    """The depth refusal that the import alone leaves to the build."""
+
+    try:
+        if _normalise_formula(params.get("type")) == "OSSE":
+            if _morph_active(params, 0.0):
+                _require_ath_osse_morph(params)
+        elif _morph_target_shape(params, 0.0) == 1 and not _body_depth_is_constant(params):
+            _require_ath_rosse_rectangle(params)
+    except UserRefusal as refusal:
+        return refusal
+    return None
+
+
+def validate_ath_import(params: Mapping[str, Any], *, corner_left_out: bool = False,
+                        known: Sequence[UserRefusal] = ()) -> None:
+    """Refuse, at import, a guiding curve or a morph on which ATH's wall is not met.
+
+    After each refusal the check goes on with the remedy applied, so that one
+    message names all that has to change, and what it asks for opens. The
+    remedies of ``known`` refusals are in ``params`` already.
+    """
+
+    refusals: list[UserRefusal] = []
+    changed = {key: refusal for refusal in known for key in refusal.remedy_settings}
+    left_to_build = False
+    for _attempt in range(12):
+        whole = functools.lru_cache(maxsize=1)(functools.partial(_import_check_grid, params))
+        refusal = None
+        try:
+            check_ath_corner_radius(params, left_out=corner_left_out)
+            _check_guiding_curve(params)
+            _check_corner_points(params)
+            _check_rosse_rectangle(params, whole)
+            refusal = _refused_by_build(params)
+            if refusal is None:
+                _check_mouth_rectangle(params, whole)
+                if refusals or known:
+                    _check_build(params)
+            elif not refusals:
+                left_to_build = True
+        except UserRefusal as raised:
+            refusal = raised
+        if refusal is None:
+            break
+        remedy = getattr(refusal, "remedy_settings", {})
+        again = changed.keys() & remedy.keys()
+        if not all(revise_remedy(changed[key], params[key], remedy[key]) for key in again):
+            refusals.append(refusal)
+            break
+        if not again:
+            refusals.append(refusal)
+        if not remedy:
+            break
+        changed.update({key: changed.get(key, refusal) for key in remedy})
+        params = {key: value for key, value in {**params, **remedy}.items() if value is not None}
+    if refusals and (known or not left_to_build or len(refusals) > 1):
+        raise join_ath_refusals(refusals)
 
 
 def _ath_rosse_morph_factors(
@@ -1715,10 +1913,10 @@ def _ath_rosse_morph_factors(
     rate = _morph_rate(params, phi)
     blend = (progress[index + 1 :] - start) / (1.0 - start)
     if start > 1.0 and rate != round(rate) and np.any(blend < 0.0):
-        raise control_refusal(
+        raise with_remedy(control_refusal(
             f"Morph.FixedPart starts this R-OSSE morph beyond the mouth's depth, where Morph.Rate {rate:g} has no real blend (ATH writes NaN). Lower Morph.FixedPart or use a whole-number Morph.Rate.",
             "Fixed part", "Lower Fixed part or use a whole number in Morph rate.",
-            message="The morph starts beyond the mouth depth, where this Morph rate cannot blend the profile.")
+            message="The morph starts beyond the mouth depth, where this Morph rate cannot blend the profile."), {"morphRate": max(1, round(rate))})
     factors[index + 1 :] = np.power(blend, rate)
     return factors, index
 
@@ -2597,7 +2795,9 @@ def build_point_grid_arrays(
                 resolved_half_width, resolved_half_height = width, height
             if _IMPORT_CHECK_KEY in params:
                 uneven = False
-                if margin is not None and abs(margin) < _GUIDED_MOUTH_MM:
+                if _IMPORT_CHECK_MOUTH_ONLY_KEY in params:
+                    uneven = True
+                elif margin is not None and abs(margin) < _GUIDED_MOUTH_MM:
                     quarter = np.arctan2(np.abs(np.sin(angles)), np.abs(np.cos(angles)))
                     walls = [_raw_radial_grid(body_params, around, t_values, t_unit_values, formula, exponent,
                                               aspect_ratio, n_length)[0] for around in (angles, quarter)]
