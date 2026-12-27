@@ -264,6 +264,14 @@ def test_margins_stay_as_written_where_one_is_missing(spacing):
     assert [enclosure[f"space_{side}_mm"] for side in "rtlb"] == [float(value) for value in spacing.split(",")]
 
 
+@pytest.mark.parametrize("quadrants", ["1", "12"])
+def test_a_woofer_below_a_quarter_horn_keeps_its_room(quadrants):
+    woofer = "LFSource.B = {\nSpacing = 20\nRadius = 50\nSID = 2\n}\n"
+    config = parse_text_config(_disc(quadrants, "30,30,30,150", woofer))
+    assert config["enclosure"]["space_b_mm"] == 151.0
+    resolve_enclosure_bounds(config, warn_prefix=None)
+
+
 def test_a_morph_on_a_guiding_curve_ends_where_ath_ends_it():
     text = (_ath_text(120, "1234", "Depth = 230\n") + "GCurve.Type = 1\nGCurve.Width = 300\nGCurve.AspectRatio = 0.8\n"
             "GCurve.Dist = 1\nMorph.TargetShape = 1\nMorph.TargetWidth = 420\nMorph.TargetHeight = 360\n")

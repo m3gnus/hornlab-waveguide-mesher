@@ -831,6 +831,7 @@ def _match_ath_enclosure(config: dict[str, Any], *, whole_mm: bool, quadrants: A
     # Without Mesh.Quadrants ATH builds a quarter.
     mirrored = {"12": (1,), "14": (0,), "1234": ()}.get(str(quadrants).strip(), (0, 1))
     margins = {(axis, sign): float(getattr(geometry.enclosure, name)) for name, axis, sign in _ATH_BOX_SIDES}
+    woofer_below = any(row.get("radiator_id") == "ath-lf-B" for row in config["enclosure"].get("woofers", ()))
     # A morph draws the mouth edge itself, also on a guiding curve.
     drawn = bool((config.get("morph") or {}).get("morphTarget"))
     on_curve = not drawn and str((config.get("gcurve") or {}).get("gcurveType", "0")).strip() not in {"0", "0.0"}
@@ -846,8 +847,10 @@ def _match_ath_enclosure(config: dict[str, Any], *, whole_mm: bool, quadrants: A
         edge = built if places is None else float((sign * places[:, axis]).max())
         seen = math.floor(edge + 1.0e-9) + 1.0 if next_mm and (sign > 0.0 or axis in mirrored) else _round_extent_outward_mm(edge)
         change = seen - _round_extent_outward_mm(built, tolerance if side > 0.0 else 1.0e-9)
-        # ATH does not read the margin of a side it does not build.
-        margin = margins[axis, 1.0 if axis in mirrored else sign]
+        # ATH does not read the margin of a side it does not build. The woofer
+        # below the horn is kept here, where ATH drops it, and needs its room.
+        copied = axis in mirrored and not (axis == 1 and woofer_below)
+        margin = margins[axis, 1.0 if copied else sign]
         # The wall here keeps its own outline: leave it a front to end on.
         if (change or margin != margins[axis, sign]) and seen + margin - built >= 1.0:
             config["enclosure"][name] = margin + change
