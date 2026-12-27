@@ -344,7 +344,8 @@ def test_nested_block_does_not_end_its_parent() -> None:
         "  EdgeRadius = 40\n"
         "}\n"
     )
-    enclosure = parse_text_config(FLAT_OSSE + block)["enclosure"]
+    # The whole horn: ATH reads all four margins only then.
+    enclosure = parse_text_config(FLAT_OSSE + "Mesh.Quadrants = 1234\n" + block)["enclosure"]
     assert enclosure["edge_mm"] == 40
     assert (enclosure["space_l_mm"], enclosure["space_t_mm"], enclosure["space_r_mm"], enclosure["space_b_mm"]) == (
         50,  # ATH V2026-09a m4_enc: Spacing is +x,+y,-x,-y.
@@ -352,6 +353,13 @@ def test_nested_block_does_not_end_its_parent() -> None:
         30,
         200,
     )
+
+
+def test_without_quadrants_the_left_and_bottom_margins_are_not_read() -> None:
+    """ATH V2026-09a builds one quarter then, and mirrors it."""
+    block = "Mesh.Enclosure = {\n  Depth = 200\n  Spacing = 30,40,50,200\n}\n"
+    enclosure = parse_text_config(FLAT_OSSE + block)["enclosure"]
+    assert [enclosure[f"space_{side}_mm"] for side in "rtlb"] == [30, 40, 30, 40]
 
 
 @pytest.mark.parametrize(
