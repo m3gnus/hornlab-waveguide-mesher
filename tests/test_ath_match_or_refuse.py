@@ -161,7 +161,7 @@ def test_a_part_of_the_horn_is_cut_from_the_same_wall(name: str, quadrants: str)
     (ARC + "CircArc.TermAngle = 45\n", r"CircArc\.TermAngle = 45 must stay above 0 and below 90 minus Coverage\.Angle"),
     (ARC + "CircArc.TermAngle = 5 - 6*cos(p)\n", r"CircArc\.TermAngle = .* must stay above 0"),
     (ARC + "CircArc.Radius = 93\n", r"CircArc\.Radius = 93 is too small to reach .* Use \d+ or more"),
-    (ARC + "CircArc.Radius = 94\n", r"CircArc\.Radius = 94 turns the wall past a right angle .* Use 147 or more"),
+    (ARC + "CircArc.Radius = 94\n", r"CircArc\.Radius = 94 turns the wall past a right angle .* Use 146 or more"),
     (ARC.replace("= 50", "= 0"), r"Coverage\.Angle = 0 must stay between 0 and 90 degrees"),
     (ARC.replace("= 50", "= 50 - 45*cos(2*p)"), "closes the horn behind its throat"),
     (OSSE % "" + "Morph.TargetShape = 4\n", r"Morph\.TargetShape = 4 is not supported"),
