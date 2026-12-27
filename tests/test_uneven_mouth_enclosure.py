@@ -251,6 +251,19 @@ def test_a_mirrored_side_takes_the_margin_of_the_side_ath_builds(quadrants, spac
     assert [bounds["bx1"], bounds["by1"], bounds["bx0"], bounds["by0"]] == right_top + left_bottom
 
 
+def test_a_mirrored_side_may_have_as_little_room_as_the_built_side():
+    config = parse_text_config(_disc("1", "0.2,0.2,30,30").replace("R = 150", "R = 147.3"))
+    config["mesh"]["quadrants"] = "1234"
+    bounds = resolve_enclosure_bounds(config, warn_prefix=None)
+    assert [bounds["bx0"], bounds["bx1"], bounds["by0"], bounds["by1"]] == pytest.approx([-148.2, 148.2, -148.2, 148.2])
+
+
+def test_a_guiding_curve_without_a_margin_keeps_a_box():
+    text = _ath_text(120, "1", "Depth = 230\n").replace("30,30,30,30", "0,40,0,40")
+    enclosure = parse_text_config(text + "GCurve.Type = 1\nGCurve.Width = 300\nGCurve.AspectRatio = 1\nGCurve.Dist = 1\n")["enclosure"]
+    assert [enclosure[f"space_{side}_mm"] for side in "rtlb"] == [1.0, 40.0, 1.0, 40.0]
+
+
 def test_the_mirrored_side_of_a_lopsided_horn_is_not_narrower_than_the_built_one():
     """ATH builds the half x >= 0, whose edge is at 150 mm."""
     config = parse_text_config(_disc("14", "20,20,40,40").replace("R = 150", "R = 140+10*cos(p)"))

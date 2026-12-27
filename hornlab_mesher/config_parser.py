@@ -838,6 +838,7 @@ def _match_ath_enclosure(config: dict[str, Any], *, whole_mm: bool, quadrants: A
     # How the box builder rounds this design: see measure_enclosure_box_bounds.
     tolerance = 0.0 if geometry.enclosure.ath_lf_envelope else 1.0e-9
     found: dict[str, float] = {}
+    rooms: dict[int, float] = {}
     for name, axis, sign in _ATH_BOX_SIDES:
         # Behind a cut stands the mirror image of the part that is built.
         side = 1.0 if "xy"[axis] in planes else sign
@@ -845,18 +846,24 @@ def _match_ath_enclosure(config: dict[str, Any], *, whole_mm: bool, quadrants: A
         edge = built if places is None else float((sign * places[:, axis]).max())
         if places is not None and axis in mirrored:
             edge = max(edge, float(places[:, axis].max()))
-        next_mm = not on_curve and (sign > 0.0 or axis in mirrored)
-        seen = math.floor(edge + 1.0e-9) + 1.0 if next_mm else _round_extent_outward_mm(edge)
-        change = seen - _round_extent_outward_mm(built, tolerance if side > 0.0 else 1.0e-9)
         # ATH does not read the margin of a side it does not build. The woofer
         # below the horn is kept here, where ATH drops it, and needs its room.
         copied = axis in mirrored and not (axis == 1 and woofer_below)
         margin = margins[axis, 1.0 if copied else sign]
-        # The wall here keeps its own outline: leave it a front to end on.
-        if (change or margin != margins[axis, sign]) and seen + margin - built >= 1.0:
+        # On a curve the step is a guess, needed only where nothing else keeps the box off the wall.
+        next_mm = (sign > 0.0 or axis in mirrored) and (not on_curve or margin <= 0.0)
+        seen = math.floor(edge + 1.0e-9) + 1.0 if next_mm else _round_extent_outward_mm(edge)
+        change = seen - _round_extent_outward_mm(built, tolerance if side > 0.0 else 1.0e-9)
+        room, stated = seen + margin - built, seen - change + margins[axis, sign] - built
+        # The wall here keeps its own outline: leave it a front to end on, or
+        # on a mirrored side what the built side has.
+        if (change or margin != margins[axis, sign]) and room >= min(1.0, rooms[axis] if copied and sign < 0.0 else 1.0) - 1.0e-6:
             found[name] = margin + change
-        elif (sign > 0.0 or axis not in mirrored) and seen - change + margins[axis, sign] - built <= 1.0e-9:
+        else:
+            room = stated
+        if room <= 1.0e-9 and (sign > 0.0 or axis not in mirrored):
             return  # the box ends at the wall here, whatever the other margins are
+        rooms.setdefault(axis, room)
     config["enclosure"].update(found)
 
 
