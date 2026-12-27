@@ -159,7 +159,8 @@ def test_a_vertical_offset_that_moves_the_horn_is_refused() -> None:
     free = PLAIN + "ABEC.SimType = 2\nMesh.WallThickness = 0\n"
     with pytest.raises(UserRefusal, match=r"Mesh\.VerticalOffset = 20 moves .* Set it to 0"):
         parse_text_config(free + "Mesh.VerticalOffset = 20\n")
-    assert np.array_equal(wall(free + "Mesh.VerticalOffset = 0\n"), wall(PLAIN))
+    for nothing in ("0", "0mm", "\"0\""):
+        assert np.array_equal(wall(free + f"Mesh.VerticalOffset = {nothing}\n"), wall(PLAIN))
 
 
 def test_settings_inside_a_report_are_not_the_horn() -> None:

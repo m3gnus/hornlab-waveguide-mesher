@@ -229,3 +229,30 @@ def test_a_side_behind_a_cut_has_the_margin_of_the_side_it_mirrors(quadrants, le
     line = f"Mesh.Quadrants = {quadrants}\n" if quadrants else ""
     box = parse_text_config(_ROSSE.format(radius="150") + line)["enclosure"]
     assert [box[f"space_{side}_mm"] for side in "lrbt"] == [left, 31, bottom, 31]
+
+
+def _disc(quadrants="1234", spacing="30,30,30,30", box="", extra=""):
+    return (f"R-OSSE = {{\nR = 150\nr0 = 14\na0 = 8\na = 48\nk = 1.6\nr = 0.4\nb = 0.25\nm = 0.84\nq = 3.4\n}}\n"
+            f"Mesh.Enclosure = {{\nEdgeRadius = 5\nDepth = 230\nSpacing = {spacing}\n{box}}}\n"
+            f"Mesh.AngularSegments = 32\nABEC.SimType = 2\nMesh.Quadrants = {quadrants}\n{extra}")
+
+
+@pytest.mark.parametrize("quadrants,low", [("1", [-181.0, -301.0]), ("12", [-180.0, -301.0]), ("1234", [-180.0, -300.0])])
+def test_a_woofer_does_not_change_which_side_ath_mirrors(quadrants, low):
+    woofer = "LFSource.A = {\nSpacing = 10\nRadius = 40\nSID = 2\n}\n"
+    bounds = resolve_enclosure_bounds(parse_text_config(_disc(quadrants, "30,150,30,150", woofer)), warn_prefix=None)
+    assert [bounds["bx0"], bounds["by0"]] == low
+    assert [bounds["bx1"], bounds["by1"]] == [181.0, 301.0]
+
+
+@pytest.mark.parametrize("spacing", ["30,30,0,30", "0,0,0,0", "-0.5,30,30,30"])
+def test_margins_stay_as_written_where_one_is_missing(spacing):
+    enclosure = parse_text_config(_disc(spacing=spacing))["enclosure"]
+    assert [enclosure[f"space_{side}_mm"] for side in "rtlb"] == [float(value) for value in spacing.split(",")]
+
+
+@pytest.mark.parametrize("quadrants", ["1", "1234"])
+def test_a_guiding_curve_keeps_an_even_box(quadrants):
+    text = _ath_text(120, quadrants, "Depth = 230\n") + "GCurve.Type = 1\nGCurve.Width = 300\nGCurve.AspectRatio = 1\nGCurve.Dist = 1\n"
+    enclosure = parse_text_config(text)["enclosure"]
+    assert {enclosure[f"space_{side}_mm"] for side in "ltrb"} == {30.0}

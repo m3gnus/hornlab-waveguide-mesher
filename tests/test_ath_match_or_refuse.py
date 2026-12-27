@@ -530,3 +530,18 @@ def test_a_morph_start_within_a_thousandth_of_a_row_is_refused() -> None:
             parse_text_config(text + f"{fixed}\n")
     for fixed in (0.607283, 0.615283):
         parse_text_config(text + f"{fixed}\n")
+
+
+@pytest.mark.parametrize("length,angle,diameter,radius,least", [
+    (150, 25, 36, 70, 95), (150, 8, 20, 60, 160), (150, 25, 36, 93, 95), (100, 40, 25.4, 60, None),
+])
+def test_the_radius_an_arc_refusal_names_is_the_first_that_opens(length, angle, diameter, radius, least) -> None:
+    text = (f"Throat.Profile = 3\nLength = {length}\nCoverage.Angle = {angle}\nThroat.Diameter = {diameter}\n"
+            "CircArc.Radius = {}\n")
+    with pytest.raises(ConfigError, match=r"Use \d+ or more") as refused:
+        parse_text_config(text.format(radius))
+    named = int(re.search(r"Use (\d+) or more", str(refused.value))[1])
+    assert least is None or named == least
+    assert np.isfinite(_wall(parse_text_config(text.format(named)))).all()
+    with pytest.raises(ConfigError):
+        parse_text_config(text.format(named - 1))

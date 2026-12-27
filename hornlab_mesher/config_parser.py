@@ -792,7 +792,7 @@ def _warn_ignored_ath_keys(
 _ATH_BOX_SIDES = (("space_r_mm", 0, 1.0), ("space_t_mm", 1, 1.0), ("space_l_mm", 0, -1.0), ("space_b_mm", 1, -1.0))
 
 
-def _match_ath_enclosure(config: dict[str, Any], *, whole_mm: bool) -> None:
+def _match_ath_enclosure(config: dict[str, Any], *, whole_mm: bool, quadrants: Any = None) -> None:
     """Give a new import the box that ATH V2026-09a builds on an uneven mouth.
 
     Front: ATH takes the end of its first profile (p = 0), whichever
@@ -803,6 +803,9 @@ def _match_ath_enclosure(config: dict[str, Any], *, whole_mm: bool) -> None:
     difference. To the right and at the top ATH takes the next whole mm also for
     an edge that is one already (150 gives 151), to the left and at the bottom
     it does not, unless the file builds a half or a quarter: that part is mirrored.
+    ``quadrants`` is what the file says, also where woofers need the whole horn.
+    On a guiding curve the last digit of ATH's own arithmetic decides, mostly the
+    same way on both sides: the margins stay, and the box can be 1 mm smaller.
     Both are judged on the whole horn: a caller may build another part of it
     than the file names.
     """
@@ -810,9 +813,9 @@ def _match_ath_enclosure(config: dict[str, Any], *, whole_mm: bool) -> None:
     from .config_builder import resolve_geometry
 
     geometry = None
-    for quadrants in (1234, config["mesh"].get("quadrants", 1234)):
+    for part in (1234, config["mesh"].get("quadrants", 1234)):
         try:
-            geometry = resolve_geometry({**config, "mesh": {**config["mesh"], "quadrants": quadrants}}).geometry
+            geometry = resolve_geometry({**config, "mesh": {**config["mesh"], "quadrants": part}}).geometry
             break
         except (ArithmeticError, ValueError):
             continue  # the build reports it
@@ -825,16 +828,20 @@ def _match_ath_enclosure(config: dict[str, Any], *, whole_mm: bool) -> None:
         return
     places = None if (config.get("morph") or {}).get("morphTarget") else _ath_mouth_places(config)
     planes = () if geometry.closed else geometry.symmetry_planes
+    if any(float(getattr(geometry.enclosure, name)) <= 0.0 for name, axis, sign in _ATH_BOX_SIDES
+           if sign > 0.0 or "xy"[axis] not in planes):
+        return  # without a margin the box ends at the wall, whatever the others are
+    next_mm = str((config.get("gcurve") or {}).get("gcurveType", "0")).strip() in {"0", "0.0"}
     # How the box builder rounds this design: see measure_enclosure_box_bounds.
     tolerance = 0.0 if geometry.enclosure.ath_lf_envelope else 1.0e-9
     # Without Mesh.Quadrants ATH builds a quarter.
-    mirrored = {"12": (1,), "14": (0,), "1234": ()}.get(str(config["mesh"].get("quadrants")), (0, 1))
+    mirrored = {"12": (1,), "14": (0,), "1234": ()}.get(str(quadrants).strip(), (0, 1))
     for name, axis, sign in _ATH_BOX_SIDES:
         # Behind a cut stands the mirror image of the part that is built.
         side = 1.0 if "xy"[axis] in planes else sign
         built = float((side * mouth[:, axis]).max())
         edge = built if places is None else float((sign * places[:, axis]).max())
-        seen = math.floor(edge + 1.0e-9) + 1.0 if sign > 0.0 or axis in mirrored else _round_extent_outward_mm(edge)
+        seen = math.floor(edge + 1.0e-9) + 1.0 if next_mm and (sign > 0.0 or axis in mirrored) else _round_extent_outward_mm(edge)
         change = seen - _round_extent_outward_mm(built, tolerance if side > 0.0 else 1.0e-9)
         margin = float(getattr(geometry.enclosure, name))
         # The wall here keeps its own outline: leave it a front to end on.
@@ -1511,6 +1518,7 @@ def _parse_text_config(content: str, held: list[UserRefusal]) -> dict[str, Any]:
             for name in ("space_l_mm", "space_t_mm", "space_r_mm", "space_b_mm"):
                 enclosure.setdefault(name, 10.0)
         config["enclosure"] = enclosure
+    file_quadrants = config["mesh"].get("quadrants")
     lf_rows, lf_notes, quadrant_override = ath_enclosure_sources(
         enc_items, quadrants=config["mesh"].get("quadrants"))
     if quadrant_override is not None:
@@ -1572,7 +1580,7 @@ def _parse_text_config(content: str, held: list[UserRefusal]) -> dict[str, Any]:
                 row["drive"] = {"kind": "prescribed" if row["ath"].get("weight", 0) != 0 else "rigid"}
             enclosure["woofers"] = resolve_woofer_placements(lf_rows, mouth_bottom_mm=bottom, mouth_top_mm=top)
     if fresh_import and enclosure:
-        _match_ath_enclosure(config, whole_mm="Dim" not in enc_items)
+        _match_ath_enclosure(config, whole_mm="Dim" not in enc_items, quadrants=file_quadrants)
     if source:
         config["source"] = source
     if active or trunc is not None:

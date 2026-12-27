@@ -470,15 +470,44 @@ def _read_throat_profile(reader: _Reader, flat: MutableMapping[str, str]) -> boo
     return shape == 3
 
 
-def _least_arc_radius(length: list[float], coverage: list[float]) -> float:
-    """The smallest whole radius that reaches the mouth at every angle and does not turn past a right angle there."""
+def _arc_closes_the_throat(half_chord: float, half_turn: float, angle: float, throat: float) -> bool:
+    """Whether an arc that first runs inwards comes down to the axis."""
+    start = math.radians(angle - half_turn)
+    return start < 0.0 and throat - half_chord / math.sin(math.radians(half_turn)) * (1.0 - math.cos(start)) <= 0.0
+
+
+def _least_arc_radius(length: list[float], coverage: list[float], throat: float) -> str:
+    """The smallest whole radius that ATH builds a sound wall for at every angle."""
 
     least = 0.0
     for reach, angle in zip(length, coverage):
         if 0.0 < angle < 90.0 - _ARC_MARGIN_DEG:
             turn = min(90.0, 90.0 - _ARC_MARGIN_DEG - angle)
             least = max(least, reach / math.cos(math.radians(angle)) / 2.0 / math.sin(math.radians(turn)))
-    return math.ceil(least) + 1.0
+    radius = max(1.0, math.ceil(least))
+
+    def sound(radius: float) -> bool:
+        for reach, angle in zip(length, coverage):
+            half_chord = reach / math.cos(math.radians(angle)) / 2.0
+            if radius < half_chord:
+                return False
+            half_turn = math.degrees(math.asin(half_chord / radius))
+            if not -90.0 + _ARC_MARGIN_DEG < angle - half_turn or angle + half_turn >= 90.0 - _ARC_MARGIN_DEG:
+                return False
+            if _arc_closes_the_throat(half_chord, half_turn, angle, throat):
+                return False
+        return True
+
+    # A larger radius is a straighter wall: once it is sound, it stays sound.
+    low, high = radius - 1.0, radius
+    while not sound(high):
+        low, high = high, 2.0 * high
+        if high > 1.0e7:
+            return ""
+    while high - low > 1.0:
+        middle = math.floor((low + high) / 2.0)
+        low, high = (low, middle) if sound(middle) else (middle, high)
+    return f" Use {_format(float(high))} or more"
 
 
 def _read_circular_arc(reader: _Reader, flat: MutableMapping[str, str]) -> None:
@@ -512,11 +541,11 @@ def _read_circular_arc(reader: _Reader, flat: MutableMapping[str, str]) -> None:
         if fixed:
             if fixed[index] < half_chord:
                 raise ath_refusal(f"CircArc.Radius = {flat['CircArc.Radius']} is too small to reach from the throat to "
-                                  f"the mouth, and ATH builds no wall. Use {_format(_least_arc_radius(length, coverage))} or more")
+                                  f"the mouth, and ATH builds no wall.{_least_arc_radius(length, coverage, throat)}")
             half_turn = math.degrees(math.asin(half_chord / fixed[index]))
             if angle + half_turn >= 90.0 - _ARC_MARGIN_DEG:
                 raise ath_refusal(f"CircArc.Radius = {flat['CircArc.Radius']} turns the wall past a right angle at the "
-                                  f"mouth, and ATH then builds a broken wall. Use {_format(_least_arc_radius(length, coverage))} or more")
+                                  f"mouth, and ATH then builds a broken wall.{_least_arc_radius(length, coverage, throat)}")
         else:
             half_turn = 90.0 - ends[index] - angle
             if ends[index] < _ARC_MARGIN_DEG or half_turn < _ARC_MARGIN_DEG:
@@ -527,8 +556,10 @@ def _read_circular_arc(reader: _Reader, flat: MutableMapping[str, str]) -> None:
             raise ath_refusal(f"Coverage.Angle = {flat['Coverage.Angle']} is too narrow at some angle for a circular-arc throat "
                               "(Throat.Profile 3): the wall would start behind the throat")
         # The lowest point of an arc that first runs inwards.
-        start = math.radians(angle - half_turn)
-        if start < 0.0 and throat - half_chord / math.sin(math.radians(half_turn)) * (1.0 - math.cos(start)) <= 0.0:
+        if _arc_closes_the_throat(half_chord, half_turn, angle, throat):
+            if fixed:
+                raise ath_refusal(f"CircArc.Radius = {flat['CircArc.Radius']} closes the horn behind its throat at some angle."
+                                  f"{_least_arc_radius(length, coverage, throat)}")
             raise ath_refusal("The circular-arc throat (Throat.Profile 3) closes the horn behind its throat at some angle. "
                               "Raise Coverage.Angle or CircArc.TermAngle")
 

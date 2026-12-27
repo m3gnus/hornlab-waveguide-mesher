@@ -20,6 +20,7 @@ from typing import Any, Mapping
 
 import numpy as np
 
+from .ath_text_values import _leading_number
 from .errors import ath_refusal
 from .geometry import PointGridHornGeometry
 
@@ -683,7 +684,7 @@ def import_text(content: str) -> tuple[dict[str, Any], list[tuple[str, str, str]
         elif key == "Mesh.Quadrants":
             if value.strip() != "1234":
                 notes.append((key, value, "the whole horn is built; the wall is the same"))
-        elif key == "Mesh.VerticalOffset" and free and not (_NUMBER.match(value.strip()) and float(value) == 0.0):
+        elif key == "Mesh.VerticalOffset" and free and _leading_number(value) != 0.0:
             raise ath_refusal(f"Mesh.VerticalOffset = {value} moves a free-standing horn of parts up in ATH, which is not supported here. "
                               "Set it to 0")
         elif key in _UNUSED_KEYS:
