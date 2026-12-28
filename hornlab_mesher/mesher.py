@@ -730,11 +730,19 @@ def _postprocess_mesh(
         points, triangles, phys, symmetry_snap_axes
     )
     # A closed shell must stay closed; a bare shell keeps the plain removal.
-    remove = (_remove_degenerate_triangles_closed if open_shell_wall_points_mm is None
-              else remove_degenerate_triangles)
-    triangles, phys, _ = remove(
-        points, triangles, phys, min_quality=DEGENERATE_MIN_QUALITY
-    )
+    if open_shell_wall_points_mm is None:
+        plane_axes = ["xyz".index(axis) for axis in symmetry_snap_axes if axis in ("x", "y", "z")]
+        on_plane = (
+            np.abs(points[:, plane_axes]) <= max(symmetry_snap_tol_mm, 1.0e-9)
+            if plane_axes else None
+        )
+        triangles, phys, _ = _remove_degenerate_triangles_closed(
+            points, triangles, phys, min_quality=DEGENERATE_MIN_QUALITY, on_plane=on_plane
+        )
+    else:
+        triangles, phys, _ = remove_degenerate_triangles(
+            points, triangles, phys, min_quality=DEGENERATE_MIN_QUALITY
+        )
     if len(triangles) == 0:
         raise MesherError("gmsh produced only degenerate triangle elements")
     shell_stats = None

@@ -95,6 +95,8 @@ try:
         with patch("time.perf_counter", return_value=0.0):
             write_json("preview.json", preview_fields(build_preview_geometry(config)))
     result = build_from_config(config, destination / 'out.msh')
+    write_json("result.json", {"physical_groups": getattr(result, "physical_groups", None),
+                               "tag_namespace": result.metadata.get("tag_namespace")})
     if len(sys.argv) > 4 and sys.argv[4] == "native":
         write_json("build.json", preview_fields(result.metadata))
     write_step_from_config(config, destination / 'out.step')

@@ -114,7 +114,7 @@ def test_corner_straight_spans_including_endpoints():
     ({"angleDeg": 35}, 35, 35),
     ({"angleDeg": 20, "angleOutDeg": 50}, 20, 50),
     ({"angleOutDeg": 50}, math.degrees(math.atan2(17.3, 40)), 50),
-])
+], ids=["both-sides", "incoming-and-outgoing", "outgoing-only"])  # atan2 rounds per platform
 def test_corner_side_angle_precedence(changes, incoming, outgoing):
     p = corners()
     p["points"][1].update(changes)
