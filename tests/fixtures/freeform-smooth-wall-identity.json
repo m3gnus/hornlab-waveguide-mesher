@@ -1,5 +1,5 @@
 {
- "reason": "Smooth FREEFORM follows authored walls within 0.01 mm; owner approved geometry changes 2026-11-04. Re-frozen 2026-11-05 for authored angular tangents, chord-length smooth axial rings and the steep-wall probe (wall within 0.0066 mm of the 2026-11-04 build). Re-frozen 2026-12-22 for Gmsh 5.0.0, owner approved: every wall STEP surface agrees with the Gmsh 4.15.2 build within 2e-12 mm. Some meshes are triangulated differently, and an open wall is now written as one connected shell instead of separate faces. Non-FREEFORM cases compare with their own base build.",
+ "reason": "Smooth FREEFORM follows authored walls within 0.01 mm; owner approved geometry changes 2026-11-04. Re-frozen 2026-11-05 for authored angular tangents, chord-length smooth axial rings and the steep-wall probe (wall within 0.0066 mm of the 2026-11-04 build). Re-frozen 2026-12-22 for Gmsh 5.0.0, owner approved: every wall STEP surface agrees with the Gmsh 4.15.2 build within 2e-12 mm. Some meshes are triangulated differently, and an open wall is now written as one connected shell instead of separate faces. Non-FREEFORM cases compare with their own base build. Re-frozen 2026-12-28 for the domed source cap of half and quarter models, owner approved: the cap now follows the source sphere. Only the three half models with a domed source changed.",
  "platform": "Darwin-arm64",
  "gmsh": "5.0.0",
  "wall": {
@@ -2160,7 +2160,7 @@
    }
   },
   "FREEFORM-freestanding-12": {
-   "mesh": "2625db08c23aadaa8a30867eb2aa8b464b9bf32d872f680521d136f2c4eeb32f",
+   "mesh": "204a24b75179666df6d1dad2eb53dd675e80b36d8a3b512c503b5ae00159ae1f",
    "step": "bc817f0a1ad284acf9f040d6482ed54d27099cd7ba9a499788b40bc9c33a9a58",
    "shape": {
     "mesh": {
@@ -2176,7 +2176,7 @@
        120.0
       ]
      ],
-     "volume": 13481.86955378901,
+     "volume": 13522.197696052119,
      "rim": 578.0946215697703,
      "joins": [
       0,
@@ -2192,37 +2192,37 @@
        ],
        "spread": [
         730.9778207438128,
-        0.01246475011707348,
-        0.0226188605157996,
+        0.012464750117073589,
+        0.02261886051580271,
         220.26362888490382,
-        294.4593817244894,
+        294.45938172448945,
         1150.196754111464
        ],
        "facing": [
-        -1.6264767310758543e-13,
-        286.4019487885359,
+        -1.6397994073713562e-13,
+        286.401948788535,
         -241.9348944922988
        ]
       },
       "2": {
-       "area": 244.9162109427197,
+       "area": 245.96398263234875,
        "centre": [
-        2.0285466790701825e-05,
-        5.256554154467603,
-        0.6157008659079743
+        0.0005105708740366886,
+        5.2800152467812,
+        0.7792427298996074
        ],
        "spread": [
-        38.66380485168469,
-        0.00032370146088764085,
-        0.003594983844734697,
-        10.78183570567302,
-        -0.9763355654938347,
-        0.18388925795706887
+        38.654827189231845,
+        0.001568281822084422,
+        0.009032206101905619,
+        10.804506507822945,
+        -0.8603509119831485,
+        0.22985125237408904
        ],
        "facing": [
-        -1.3322676295501878e-15,
+        1.3322676295501878e-15,
         27.514253336039886,
-        241.9348944922997
+        241.93489449229963
        ]
       }
      }
@@ -3039,7 +3039,7 @@
    }
   },
   "FREEFORM-enclosure-12": {
-   "mesh": "62b2aceb6d1a357072aa8b29f965db0e4478129e8931d990788ac810e8613e78",
+   "mesh": "17a5704975b57c8d0ea6a6b76e009a80ae162d5481a357b427009107be726040",
    "step": "0c5c39eac777b9e6f6fab7076a4de727c0361a9e100b5a993d481551440a731f",
    "shape": {
     "mesh": {
@@ -3055,7 +3055,7 @@
        120.0
       ]
      ],
-     "volume": 1882891.8094970873,
+     "volume": 1882932.1370981422,
      "rim": 802.9017703904997,
      "joins": [
       0,
@@ -3084,23 +3084,23 @@
        ]
       },
       "2": {
-       "area": 244.91621164019418,
+       "area": 245.96396670694728,
        "centre": [
-        2.035356317720073e-05,
-        5.256554162722409,
-        0.615700728806365
+        0.0005118788029142725,
+        5.280010776621442,
+        0.7792409677211715
        ],
        "spread": [
-        38.66380392131584,
-        0.000324405873368999,
-        0.00360155799250462,
-        10.78183598131322,
-        -0.9763345575002582,
-        0.18388942939073558
+        38.654822617556256,
+        0.0015831769002290833,
+        0.009053902326376406,
+        10.804482476919288,
+        -0.8604222375412202,
+        0.22986982785200136
        ],
        "facing": [
-        0.0,
-        27.51425333603989,
+        -4.440892098500626e-16,
+        27.514253336039886,
         241.93489449229966
        ]
       },
@@ -3667,7 +3667,7 @@
    }
   },
   "FREEFORM-infinite-baffle-12": {
-   "mesh": "018ad0d2259956e1203e74ff3c2b798e4e1a5ac097f689199141e71217a8b5dd",
+   "mesh": "57b113778fcb70217c6f2e9cc46c84e4ab4781e7bdfe747a6751bd896667d9f3",
    "step": "00a282adc64419a76c705c83d860c597d43fe51c8b18639acb6360f3751b83dd",
    "shape": {
     "mesh": {
@@ -3683,7 +3683,7 @@
        0.0
       ]
      ],
-     "volume": -183747.96736071902,
+     "volume": -183701.7460838163,
      "rim": 402.5843103660413,
      "joins": [
       0,
@@ -3712,24 +3712,24 @@
        ]
       },
       "2": {
-       "area": 244.91154736646828,
+       "area": 246.08475841976085,
        "centre": [
-        2.4925828199158148e-09,
-        5.255530194090078,
-        -119.39626561845182
+        -5.95560778415501e-07,
+        5.280813562859264,
+        -119.2091950478031
        ],
        "spread": [
-        38.62681511370361,
-        -6.145224019982882e-07,
-        -4.316258921302982e-06,
-        10.78710029550282,
-        -0.9430828033711579,
-        0.18558235615762003
+        38.69570266071317,
+        -2.501435627368407e-06,
+        -1.072357391086956e-05,
+        10.804874413776872,
+        -0.8667203069245352,
+        0.22611620701161436
        ],
        "facing": [
-        1.1102230246251565e-16,
+        5.551115123125783e-16,
         27.51425333604075,
-        241.93489449229963
+        241.9348944922996
        ]
       },
       "12": {
