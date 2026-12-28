@@ -64,6 +64,8 @@ def _geo_radial_source_curves(
 
 _CAP_CONSTRAINT_RING_FRACTIONS = (1.0 / 3.0, 2.0 / 3.0)
 _CAP_CONSTRAINT_AZIMUTHS = 12
+# Relative; far above rounding, far below any throat authored out of round.
+_ROUND_THROAT_TOLERANCE = 1.0e-9
 
 
 def _cap_constraint_points(
@@ -72,9 +74,13 @@ def _cap_constraint_points(
     radius: float,
     throat_radius: float,
     sign: float,
-    azimuths: list[float],
+    directions: list[tuple[float, float]],
 ) -> list[tuple[float, float, float]]:
-    """Points on the source sphere, on rings between the pole and the rim."""
+    """Points on the source cap, on rings between the pole and the rim.
+
+    Each direction is an azimuth and the throat's radius there over its mean
+    radius: 1 puts the points on the source sphere.
+    """
 
     rim_angle = math.asin(max(-1.0, min(1.0, throat_radius / radius)))
     points = []
@@ -84,42 +90,104 @@ def _cap_constraint_points(
         ring_z = float(sphere_center[2]) + sign * radius * math.cos(polar)
         points.extend(
             (
-                float(sphere_center[0] + ring_radius * math.cos(azimuth)),
-                float(sphere_center[1] + ring_radius * math.sin(azimuth)),
+                float(sphere_center[0] + ring_radius * stretch * math.cos(azimuth)),
+                float(sphere_center[1] + ring_radius * stretch * math.sin(azimuth)),
                 ring_z,
             )
-            for azimuth in azimuths
+            for azimuth, stretch in directions
         )
     return points
 
 
-def _open_cap_constraint_tags(
-    rim_start: np.ndarray,
-    rim_end: np.ndarray,
+def _open_cap_directions(
+    ring: np.ndarray, center: np.ndarray, throat_radius: float
+) -> tuple[tuple[float, float], list[tuple[float, float]], tuple[float, float]]:
+    """Directions of an open cap's first border, its inside and its last border.
+
+    The inside is spaced as on the closed cap. The points follow the throat's
+    own outline, so on a throat that is not round they stay within it.
+    """
+
+    offsets = np.asarray(ring, dtype=np.float64)[:, :2] - np.asarray(center)[:2]
+    azimuths = np.unwrap(np.arctan2(offsets[:, 1], offsets[:, 0]))
+    stretches = np.hypot(offsets[:, 0], offsets[:, 1]) / throat_radius
+    if np.all(np.abs(stretches - 1.0) <= _ROUND_THROAT_TOLERANCE):
+        stretches = np.ones(len(stretches))
+    first, last = float(azimuths[0]), float(azimuths[-1])
+    if last < first:  # np.interp wants rising azimuths
+        rising, along = azimuths[::-1], stretches[::-1]
+    else:
+        rising, along = azimuths, stretches
+    sweep = last - first
+    steps = max(2, round(_CAP_CONSTRAINT_AZIMUTHS * abs(sweep) / math.tau))
+    inside = [first + sweep * step / steps for step in range(1, steps)]
+    return (
+        (first, float(stretches[0])),
+        [(azimuth, float(np.interp(azimuth, rising, along))) for azimuth in inside],
+        (last, float(stretches[-1])),
+    )
+
+
+def _open_cap_constraint_points(
+    ring: np.ndarray,
     sphere_center: np.ndarray,
     *,
     radius: float,
     throat_radius: float,
     sign: float,
-) -> list[int]:
-    """Sphere points inside an open sector cap, spaced as on the closed cap.
+) -> list[tuple[float, float, float]]:
+    """Points inside an open sector cap; filled through its border alone it sags."""
 
-    A filling through its border alone sags below the sphere.
+    _, inside, _ = _open_cap_directions(ring, sphere_center, throat_radius)
+    return _cap_constraint_points(
+        sphere_center, radius=radius, throat_radius=throat_radius, sign=sign,
+        directions=inside,
+    )
+
+
+def _add_source_cap_radials(
+    builder: _SharedSurfaceBuilder,
+    ring: np.ndarray,
+    center: np.ndarray,
+    geometry: PointGridHornGeometry,
+    *,
+    throat_radius: float,
+    cap_height: float,
+    sign: float,
+) -> tuple[dict[int, int], list[int]]:
+    """Curves from the rim to the pole, and the points a domed open cap passes through.
+
+    A flat cap has a line per rim point it needs and no such points. A domed
+    cap comes here only when it is open; the closed one is filled on the
+    wall's rim (:func:`_occ_rounded_cap_on_wall_rim`).
     """
 
-    first, last = (
-        math.atan2(end[1] - sphere_center[1], end[0] - sphere_center[0])
-        for end in (rim_start, rim_end)
-    )
-    sweep = (last - first) % math.tau
-    steps = max(2, round(_CAP_CONSTRAINT_AZIMUTHS * sweep / math.tau))
-    occ = require_gmsh().model.occ
-    return [
-        int(occ.addPoint(*point))
-        for point in _cap_constraint_points(
-            sphere_center, radius=radius, throat_radius=throat_radius, sign=sign,
-            azimuths=[first + sweep * step / steps for step in range(1, steps)],
-        )
+    n_phi = len(ring)
+    pole = np.array(center, dtype=np.float64)
+    pole[2] += sign * cap_height
+    pole_tag = builder.add_point(pole)
+    if cap_height <= 1.0e-12:
+        indices = range(n_phi) if geometry.closed else (0, n_phi - 1)
+        return {
+            i: builder.line_tags(builder.point("inner", i, 0), pole_tag) for i in indices
+        }, []
+
+    radius = max(_source_cap_radius(throat_radius, geometry), throat_radius * 1.001)
+    sphere_center = np.array(center, dtype=np.float64)
+    sphere_center[2] += sign * (cap_height - radius)
+    sphere = {"radius": radius, "throat_radius": throat_radius, "sign": sign}
+    first, _, last = _open_cap_directions(ring, sphere_center, throat_radius)
+    radials = {}
+    for i, direction in ((0, first), (n_phi - 1, last)):
+        between = _cap_constraint_points(sphere_center, directions=[direction], **sphere)
+        radials[i] = builder.interpolating_spline_tags([
+            builder.point("inner", i, 0),
+            *(builder.add_point(point) for point in reversed(between)),
+            pole_tag,
+        ])
+    return radials, [
+        builder.add_point(point)
+        for point in _open_cap_constraint_points(ring, sphere_center, **sphere)
     ]
 
 
@@ -169,8 +237,8 @@ def _occ_rounded_cap_on_wall_rim(
         int(gmsh.model.occ.addPoint(*point))
         for point in _cap_constraint_points(
             sphere_center, radius=radius, throat_radius=throat_radius, sign=sign,
-            azimuths=[
-                math.tau * step / _CAP_CONSTRAINT_AZIMUTHS
+            directions=[
+                (math.tau * step / _CAP_CONSTRAINT_AZIMUTHS, 1.0)
                 for step in range(_CAP_CONSTRAINT_AZIMUTHS)
             ],
         )
@@ -357,30 +425,10 @@ def _add_occ_source_cap_surfaces(
         if filled:
             return filled
 
-    pole = np.array(center, dtype=np.float64)
-    pole[2] += sign * cap_height
-    pole_tag = builder.add_point(pole)
-    if cap_height > 1.0e-12:
-        radius = max(_source_cap_radius(throat_radius, geometry), throat_radius * 1.001)
-        sphere_center = np.array(center, dtype=np.float64)
-        sphere_center[2] += sign * (cap_height - radius)
-
-    radial_lines: dict[int, int] = {}
-    radial_indices = range(n_phi) if geometry.closed else (0, n_phi - 1)
-    for i in radial_indices:
-        if cap_height <= 1.0e-12:
-            radial_lines[i] = builder.line_tags(builder.point("inner", i, 0), pole_tag)
-            continue
-        azimuth = math.atan2(ring[i][1] - center[1], ring[i][0] - center[0])
-        on_sphere = _cap_constraint_points(
-            sphere_center, radius=radius, throat_radius=throat_radius, sign=sign,
-            azimuths=[azimuth],
-        )
-        radial_lines[i] = builder.interpolating_spline_tags([
-            builder.point("inner", i, 0),
-            *(builder.add_point(point) for point in reversed(on_sphere)),
-            pole_tag,
-        ])
+    radial_lines, through = _add_source_cap_radials(
+        builder, ring, center, geometry,
+        throat_radius=throat_radius, cap_height=cap_height, sign=sign,
+    )
 
     cap: list[tuple[int, int]] = []
     if geometry.closed:
@@ -409,8 +457,8 @@ def _add_occ_source_cap_surfaces(
     # wall it passes that wall's exact ``boundary_phi_groups`` here; the cap's
     # own ``_source_cap_phi_groups`` split would diverge from the wall and leave
     # an off-plane open-edge ring at the throat that the native reduced-domain
-    # solve rejects. Falling back to the cap's own spans keeps every other path
-    # (preserved faceted wall, non-enclosure caps) byte-for-byte unchanged.
+    # solve rejects. Every other path (preserved faceted wall, non-enclosure
+    # caps) uses the cap's own spans.
     spans = (
         boundary_phi_groups
         if boundary_phi_groups is not None
@@ -428,11 +476,8 @@ def _add_occ_source_cap_surfaces(
             )
         )
     if boundary:
-        through = [] if cap_height <= 1.0e-12 else _open_cap_constraint_tags(
-            ring[0], ring[n_phi - 1], sphere_center,
-            radius=radius, throat_radius=throat_radius, sign=sign,
-        )
-        cap.append(builder.surface([*boundary, radial_lines[n_phi - 1], -radial_lines[0]], through=through))
+        cap.append(builder.surface([*boundary, radial_lines[n_phi - 1], -radial_lines[0]],
+                                   through=through))
     return cap
 
 
@@ -572,30 +617,10 @@ def _add_source_surfaces(
             cap_height=cap_height,
         )
 
-    pole = np.array(center, dtype=np.float64)
-    pole[2] += sign * cap_height
-    pole_tag = builder.add_point(pole)
-    if cap_height > 1.0e-12:
-        radius = max(_source_cap_radius(throat_radius, geometry), throat_radius * 1.001)
-        sphere_center = np.array(center, dtype=np.float64)
-        sphere_center[2] += sign * (cap_height - radius)
-
-    radial_lines: dict[int, int] = {}
-    radial_indices = range(n_phi) if geometry.closed else (0, n_phi - 1)
-    for i in radial_indices:
-        if cap_height <= 1.0e-12:
-            radial_lines[i] = builder.line_tags(builder.point("inner", i, 0), pole_tag)
-            continue
-        azimuth = math.atan2(ring[i][1] - center[1], ring[i][0] - center[0])
-        on_sphere = _cap_constraint_points(
-            sphere_center, radius=radius, throat_radius=throat_radius, sign=sign,
-            azimuths=[azimuth],
-        )
-        radial_lines[i] = builder.interpolating_spline_tags([
-            builder.point("inner", i, 0),
-            *(builder.add_point(point) for point in reversed(on_sphere)),
-            pole_tag,
-        ])
+    radial_lines, through = _add_source_cap_radials(
+        builder, ring, center, geometry,
+        throat_radius=throat_radius, cap_height=cap_height, sign=sign,
+    )
 
     surfaces: list[tuple[int, int]] = []
     cap_boundary: list[int] = []
@@ -613,9 +638,6 @@ def _add_source_surfaces(
                 )
             )
     if not closed and cap_boundary:
-        through = [] if cap_height <= 1.0e-12 else _open_cap_constraint_tags(
-            ring[0], ring[n_phi - 1], sphere_center,
-            radius=radius, throat_radius=throat_radius, sign=sign,
-        )
-        surfaces.append(builder.surface([*cap_boundary, radial_lines[n_phi - 1], -radial_lines[0]], through=through))
+        surfaces.append(builder.surface([*cap_boundary, radial_lines[n_phi - 1], -radial_lines[0]],
+                                        through=through))
     return surfaces

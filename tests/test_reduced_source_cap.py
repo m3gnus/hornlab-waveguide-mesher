@@ -1,9 +1,12 @@
 """The domed source cap of a half or quarter model lies on the source sphere."""
 
+import math
+
 import meshio
 import numpy as np
 import pytest
 
+from hornlab_mesher.builders.point_grid_sources import _open_cap_constraint_points
 from hornlab_mesher.config_builder import build_from_config
 from hornlab_mesher.tags import PhysicalGroup
 
@@ -11,13 +14,51 @@ R0 = 12.7
 SPHERE_RADIUS = 3.75 * R0
 
 
-def _cap_distance_to_sphere(path, sign):
+FREEFORM_CORNER = {
+    "profileH": {"points": [{"z": 0, "r": R0}, {"z": 60, "r": R0 + 20, "join": "corner"},
+                            {"z": 120, "r": R0 + 70}]},
+    "profileV": {"points": [{"z": 0, "r": R0}, {"z": 60, "r": R0 + 20, "join": "corner"},
+                            {"z": 120, "r": R0 + 70}]},
+    "crossSections": [{"t": 0, "shape": "circle"}, {"t": 1, "shape": "circle"}],
+}
+# mode, and what differs from a plain OSSE horn
+BUILDERS = {
+    "bare": ("bare", {}),
+    "freestanding": ("freestanding", {}),
+    "enclosure": ("enclosure", {}),
+    "infinite-baffle": ("infinite-baffle", {}),
+    "faceted": ("bare", {"mesh": {"topology": "legacy", "preserve_grid": True}}),
+    "corner-wall": ("bare", {"formula": "FREEFORM", "profile": FREEFORM_CORNER}),
+}
+
+
+def _config(builder, curv, quadrants, *, r0=R0):
+    mode, changes = BUILDERS[builder]
+    config = {
+        "formula": "OSSE", "mode": mode,
+        "profile": {"L": 60, "r0": r0, "a0": 15.5, "a": 45, "k": 1, "s": 0},
+        "source": {"source_shape": 1, "source_radius_mm": SPHERE_RADIUS, "source_curv": curv},
+        **{key: value for key, value in changes.items() if key != "mesh"},
+        "mesh": {"quadrants": quadrants, "angular_segments": 32, "length_segments": 8,
+                 "throat_res_mm": 3, "mouth_res_mm": 15, "wall_thickness_mm": 5,
+                 "allow_large_mesh": True, "scale_to_metres": False, **changes.get("mesh", {})},
+    }
+    if mode == "enclosure":
+        config["enclosure"] = {"depth_mm": 200, "edge_mm": 0, **{
+            f"space_{side}_mm": 40 for side in "lrtb"}}
+    return config
+
+
+def _cap_triangles(path):
     mesh = meshio.read(path)
     triangles = mesh.cells_dict["triangle"]
     tags = mesh.cell_data_dict["gmsh:physical"]["triangle"]
-    points = mesh.points[np.unique(triangles[tags == int(PhysicalGroup.PRIMARY_SOURCE)])]
-    if np.ptp(mesh.points, axis=0).max() < 1.0:
-        points = points * 1000.0
+    return mesh.points, triangles[tags == int(PhysicalGroup.PRIMARY_SOURCE)]
+
+
+def _cap_distance_to_sphere(path, sign):
+    points, cap = _cap_triangles(path)
+    points = points[np.unique(cap)]
     radii = np.hypot(points[:, 0], points[:, 1])
     rim_z = points[radii > R0 - 0.01, 2].mean()
     centre_z = rim_z - sign * np.sqrt(SPHERE_RADIUS**2 - R0**2)
@@ -26,18 +67,50 @@ def _cap_distance_to_sphere(path, sign):
 
 
 @pytest.mark.parametrize("quadrants", ["1234", "12", "14", "1"])
-@pytest.mark.parametrize("mode,curv", [("bare", 1), ("bare", -1), ("freestanding", 1)])
-def test_a_reduced_cap_follows_the_sphere_like_the_full_one(mode, curv, quadrants, tmp_path):
-    config = {
-        "formula": "OSSE", "mode": mode,
-        "profile": {"L": 60, "r0": R0, "a0": 15.5, "a": 45, "k": 1, "s": 0},
-        "source": {"source_shape": 1, "source_radius_mm": SPHERE_RADIUS, "source_curv": curv},
-        "mesh": {"quadrants": quadrants, "angular_segments": 32, "length_segments": 8,
-                 "throat_res_mm": 3, "mouth_res_mm": 15, "wall_thickness_mm": 5,
-                 "allow_large_mesh": True},
-    }
+@pytest.mark.parametrize("builder,curv", [("bare", -1), *((name, 1) for name in BUILDERS)])
+def test_a_reduced_cap_follows_the_sphere_like_the_full_one(builder, curv, quadrants, tmp_path):
     path = tmp_path / "horn.msh"
-    build_from_config(config, path)
+    build_from_config(_config(builder, curv, quadrants), path)
     # The full model's cap is within 0.05 mm; without points inside it a half
     # model's cap sagged by 0.58 mm and a quarter model's by 0.28 mm.
-    assert _cap_distance_to_sphere(path, curv) < 0.1
+    # A faceted throat is a polygon, so its cap starts off further from the sphere
+    # (0.07 mm on the full model).
+    assert _cap_distance_to_sphere(path, curv) < (0.15 if builder == "faceted" else 0.1)
+
+
+@pytest.mark.parametrize("quadrants", ["12", "14", "1"])
+@pytest.mark.parametrize("builder,ovality", [
+    ("bare", 0.5), ("freestanding", 0.5), ("enclosure", 0.5), ("faceted", 0.42),
+])
+def test_a_reduced_cap_on_an_oval_throat_does_not_fold(builder, ovality, quadrants, tmp_path):
+    """The throat is about three times as wide as it is high."""
+    path = tmp_path / "horn.msh"
+    build_from_config(_config(builder, 1, quadrants, r0=f"{R0}*(1+{ovality}*cos(2*p))"), path)
+    points, cap = _cap_triangles(path)
+    corners = points[cap]
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    assert (normals[:, 2] / np.linalg.norm(normals, axis=1)).min() > 0.8
+    # It never dips behind the throat.
+    rim_z = points[cap.ravel(), 2][np.argmax(np.hypot(*points[cap.ravel(), :2].T))]
+    assert points[cap.ravel(), 2].min() > rim_z - 0.01
+
+
+@pytest.mark.parametrize("sweep", [math.pi / 2, math.pi])
+@pytest.mark.parametrize("ovality", [0.0, 0.3])
+def test_points_inside_a_cap_do_not_depend_on_the_rings_direction(sweep, ovality):
+    angles = np.linspace(0.0, sweep, 17)
+    radii = R0 * (1 + ovality * np.cos(2 * angles))
+    ring = np.column_stack([radii * np.cos(angles), radii * np.sin(angles), 0 * angles])
+    forward, backward = (
+        np.array(_open_cap_constraint_points(
+            points, np.array([0.0, 0.0, -45.0]),
+            radius=SPHERE_RADIUS, throat_radius=R0, sign=1.0,
+        ))
+        for points in (ring, ring[::-1])
+    )
+    half = len(forward) // 2
+    for start in (0, half):  # one ring of points at a time
+        np.testing.assert_allclose(
+            backward[start:start + half][::-1], forward[start:start + half], atol=1e-12
+        )
+    assert (forward[:, 1] > 0).all()

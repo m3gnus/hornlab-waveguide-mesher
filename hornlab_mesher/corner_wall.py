@@ -777,7 +777,7 @@ def _cap(geometry, points, first):
     from .builders._occ import require_gmsh, make_planar_fill_from_boundary, extreme_boundary_loop_curves
     from .builders.point_grid_sources import (_source_cap_height, _throat_radius,
                                                _source_cap_radius, _occ_rounded_cap_on_wall_rim,
-                                               _open_cap_constraint_tags)
+                                               _open_cap_constraint_points)
     gmsh = require_gmsh()
     radius = _throat_radius(points, closed=geometry.closed)
     height = _source_cap_height(radius, geometry) if geometry.source_shape == 1 else 0
@@ -802,8 +802,8 @@ def _cap(geometry, points, first):
     sphere = gmsh.model.occ.addPoint(*sphere_center)
     arcs = [gmsh.model.occ.addCircleArc(end, sphere, pole) for end in ends]
     loop = gmsh.model.occ.addCurveLoop([*curves, arcs[1], -arcs[0]])
-    through = _open_cap_constraint_tags(points[0, 0], points[-1, 0], sphere_center,
-                                        radius=sphere_radius, throat_radius=radius, sign=sign)
+    through = [int(gmsh.model.occ.addPoint(*point)) for point in _open_cap_constraint_points(
+        points[:, 0], sphere_center, radius=sphere_radius, throat_radius=radius, sign=sign)]
     return [(2, int(gmsh.model.occ.addSurfaceFilling(loop, pointTags=through)))]
 
 

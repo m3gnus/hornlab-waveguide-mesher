@@ -3095,6 +3095,8 @@ class _FakeOcc:
         self.point_count = 0
         self.point_coordinates: dict[int, np.ndarray] = {}
         self.bsplines: list[list[int]] = []
+        self.splines: list[list[int]] = []
+        self.filled_through: list[list[int]] = []
 
     def _tag(self) -> int:
         tag = self.next_tag
@@ -3120,13 +3122,18 @@ class _FakeOcc:
         self.bsplines.append([int(tag) for tag in point_tags])
         return self._tag()
 
+    def addSpline(self, point_tags) -> int:
+        self.splines.append([int(tag) for tag in point_tags])
+        return self._tag()
+
     def addCurveLoop(self, *_args) -> int:
         return self._tag()
 
     def addPlaneSurface(self, *_args) -> int:
         return self._tag()
 
-    def addSurfaceFilling(self, *_args) -> int:
+    def addSurfaceFilling(self, *_args, pointTags=()) -> int:
+        self.filled_through.append([int(tag) for tag in pointTags])
         return self._tag()
 
 
@@ -3177,8 +3184,9 @@ def test_open_occ_source_cap_builds_only_endpoint_radials(monkeypatch):
     cap = _add_occ_source_cap_surfaces(builder, inner, geometry)
 
     assert len(cap) == 1
-    radial_splines = [points for points in fake.model.occ.bsplines if len(points) == 4]
-    assert len(radial_splines) == 2
+    assert [len(points) for points in fake.model.occ.splines] == [4, 4]
+    # Two rings of two points inside a quarter cap.
+    assert [len(points) for points in fake.model.occ.filled_through] == [4]
 
 
 def test_rounded_cap_radial_controls_match_occ_and_faceted_paths(monkeypatch):
@@ -3205,13 +3213,12 @@ def test_rounded_cap_radial_controls_match_occ_and_faceted_paths(monkeypatch):
         builder = _SharedSurfaceBuilder()
         builder.add_grid("inner", inner)
         add_cap(builder, inner, geometry)
-        radial_splines = [
-            points for points in fake.model.occ.bsplines if len(points) == 4
-        ]
+        occ = fake.model.occ
+        (through,) = occ.filled_through
         return np.asarray(
             [
-                [fake.model.occ.point_coordinates[tag] for tag in spline[1:3]]
-                for spline in radial_splines
+                [occ.point_coordinates[tag] for tag in tags]
+                for tags in (*(spline[1:3] for spline in occ.splines), through[:2], through[2:])
             ],
             dtype=np.float64,
         )
@@ -3219,7 +3226,7 @@ def test_rounded_cap_radial_controls_match_occ_and_faceted_paths(monkeypatch):
     occ_controls = radial_controls(_add_occ_source_cap_surfaces)
     faceted_controls = radial_controls(_add_source_surfaces)
 
-    assert occ_controls.shape == (2, 2, 3)
+    assert occ_controls.shape == (4, 2, 3)
     np.testing.assert_array_equal(occ_controls, faceted_controls)
 
 
