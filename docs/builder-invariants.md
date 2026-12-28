@@ -324,8 +324,10 @@ so it reproduces the wall's throat isocurve pole-for-pole instead
 Bare shells are also checked independently of the repair that produced them,
 because that repair depends on builder-supplied references and a lost or wrong
 reference would otherwise ship silently. The check is the near-throat wall
-area fraction whose normal faces the bore, measured about the source cap's own
-centroid and net area vector; the build fails below `0.9`. Note that signed
+area fraction whose normal faces the bore, measured about the horn axis
+through the source cap's centroid (for a mesh whose axis is unknown, such as a
+repaired import, the cap's net area vector stands in for it, which leans on a
+half or quarter dome); the build fails below `0.9`. Note that signed
 volume cannot serve here even about a fixed material point: rollback profiles
 (R-OSSE, ICW) hold the wall contract with a *positive* signed volume because
 their wall curls back past the mouth plane, and symmetry-reduced bare shells
