@@ -256,7 +256,8 @@ def validate_orientation(
     The report always includes watertightness, edge consistency, signed volume,
     and primary-source normal diagnostics. Callers choose which diagnostics are
     hard failures so open-but-valid canonical surfaces can still be checked
-    without receiving post-hoc winding repairs.
+    without receiving post-hoc winding repairs. ``source_axis`` must be the
+    horn's real axis: the bore check measures the wall about it.
     """
 
     if len(triangles) == 0:
