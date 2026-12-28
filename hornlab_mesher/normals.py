@@ -124,6 +124,7 @@ def open_shell_bore_alignment(
     source_tags: set[int] | None = None,
     wall_tags: set[int] | None = None,
     wall_triangle_mask: NDArray[np.bool_] | None = None,
+    axis: NDArray[np.float64] | None = None,
 ) -> float | None:
     """Return the near-throat wall area fraction whose normal faces the bore.
 
@@ -142,6 +143,10 @@ def open_shell_bore_alignment(
     translation, rotation, vertical offsets and reduced domains. The band is
     kept near the throat because a rollback deliberately reverses the
     bore-facing normal's radial component further out.
+
+    A caller that knows which way the horn points passes ``axis``. The net
+    normal of half or quarter of a domed cap leans away from it, and a deep
+    dome leans far enough to put the band on the wrong part of the wall.
 
     Returns ``None`` when the mesh carries no source, no wall, a cap whose area
     vectors cancel, or no nondegenerate axial wall collar -- cases this measure
@@ -200,7 +205,8 @@ def open_shell_bore_alignment(
     cap_centroid = np.average(
         (s0 + s1 + s2) / 3.0, weights=source_areas, axis=0
     )
-    axis = source_area_vectors.sum(axis=0)
+    if axis is None:
+        axis = source_area_vectors.sum(axis=0)
     axis_length = float(np.linalg.norm(axis))
     if axis_length <= 1.0e-12:
         return None
@@ -286,6 +292,8 @@ def validate_orientation(
             axis_sign * np.sum(np.cross(s1 - s0, s2 - s0)[:, axis_idx])
         )
 
+    horn_axis = np.zeros(3)
+    horn_axis[axis_idx] = axis_sign
     report = MeshOrientationReport(
         n_triangles=int(len(triangles)),
         n_edges=int(table.n_edges),
@@ -295,7 +303,7 @@ def validate_orientation(
         signed_volume=signed_volume,
         source_normal_projection=source_projection,
         open_shell_bore_alignment=open_shell_bore_alignment(
-            points, triangles, tags,
+            points, triangles, tags, axis=horn_axis,
             **({} if open_shell_bore_wall_mask is None else {"wall_triangle_mask":open_shell_bore_wall_mask})
         ),
     )

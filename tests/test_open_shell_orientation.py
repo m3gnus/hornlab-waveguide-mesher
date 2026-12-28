@@ -320,6 +320,39 @@ def test_inverted_bare_wall_fails_validation(tmp_path):
         )
 
 
+@pytest.mark.parametrize("quadrants", ("1234", "12", "14", "1"))
+def test_deep_concave_cap_is_judged_about_the_horn_axis(tmp_path, quadrants):
+    """The net normal of half a deep dome leans away from the horn's axis."""
+
+    output = tmp_path / "dome.msh"
+    build_from_config(
+        {
+            "formula": "R-OSSE",
+            "mode": "bare",
+            "profile": {
+                "R": 150.0, "r0": 12.7, "a0": 15.5, "a": 60.0,
+                "k": 2.0, "r": 0.4, "b": 0.2, "m": 0.85, "q": 3.4,
+            },
+            "source": {"source_shape": 1, "source_radius_mm": 25.4, "source_curv": -1},
+            "mesh": {**BASE_MESH, "quadrants": quadrants},
+        },
+        output,
+    )
+    points, triangles, tags = _triangles_and_tags(output)
+    report = validate_orientation(
+        points, triangles, tags, require_open_shell_bore_normal=True
+    )
+    assert report.open_shell_bore_alignment > 0.99
+
+    wall = tags == 1
+    inverted = triangles.copy()
+    inverted[wall] = inverted[wall][:, [0, 2, 1]]
+    with pytest.raises(MeshOrientationError, match="do not face the bore"):
+        validate_orientation(
+            points, inverted, tags, require_open_shell_bore_normal=True
+        )
+
+
 @pytest.mark.parametrize(
     ("formula", "profile"),
     (
