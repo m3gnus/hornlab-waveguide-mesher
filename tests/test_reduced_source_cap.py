@@ -58,6 +58,12 @@ def _cap_triangles(path):
     return mesh.points, triangles[tags == int(PhysicalGroup.PRIMARY_SOURCE)]
 
 
+def _steepest_slope_deg(points, triangles):
+    corners = points[triangles]
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    return np.degrees(np.arccos((normals[:, 2] / np.linalg.norm(normals, axis=1)).min()))
+
+
 def _cap_distance_to_sphere(path, sign):
     points, cap = _cap_triangles(path)
     points = points[np.unique(cap)]
@@ -89,12 +95,18 @@ def test_a_cap_on_an_oval_throat_does_not_fold(builder, ovality, quadrants, tmp_
     path = tmp_path / "horn.msh"
     build_from_config(_config(builder, 1, quadrants, r0=f"{R0}*(1+{ovality}*cos(2*p))"), path)
     points, cap = _cap_triangles(path)
-    corners = points[cap]
-    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
-    assert (normals[:, 2] / np.linalg.norm(normals, axis=1)).min() > 0.8
+    assert _steepest_slope_deg(points, cap) < 36.8
     # It never dips behind the throat.
     rim_z = points[cap.ravel(), 2][np.argmax(np.hypot(*points[cap.ravel(), :2].T))]
     assert points[cap.ravel(), 2].min() > rim_z - 0.01
+
+
+@pytest.mark.parametrize("builder", ["bare", "freestanding", "enclosure", "infinite-baffle", "faceted"])
+def test_a_full_cap_on_an_oval_throat_has_no_crease(builder, tmp_path):
+    """The dome is 20 degrees steep at most here; creased it reached 34 to 52."""
+    path = tmp_path / "horn.msh"
+    build_from_config(_config(builder, 1, "1234", r0=f"{R0}*(1+0.3*cos(2*p))"), path)
+    assert _steepest_slope_deg(*_cap_triangles(path)) < 25
 
 
 @pytest.mark.parametrize("sweep", [math.pi / 2, math.pi])
