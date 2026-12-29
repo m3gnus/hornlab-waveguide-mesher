@@ -785,7 +785,7 @@ def _cap(geometry, points, first):
     if height <= 1e-12:
         return make_planar_fill_from_boundary(first, closed=geometry.closed)
     if geometry.closed:
-        return _occ_rounded_cap_on_wall_rim(first, geometry, center=center,
+        return _occ_rounded_cap_on_wall_rim(first, geometry, ring=points[:, 0], center=center,
                                            throat_radius=radius, cap_height=height)
     curves = extreme_boundary_loop_curves(first)
     endpoints = []

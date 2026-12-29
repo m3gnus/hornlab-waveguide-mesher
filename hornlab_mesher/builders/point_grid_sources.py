@@ -99,6 +99,32 @@ def _cap_constraint_points(
     return points
 
 
+def _throat_outline(
+    ring: np.ndarray, center: np.ndarray, throat_radius: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Azimuth of each throat point and its radius over the mean; 1 when round."""
+
+    offsets = np.asarray(ring, dtype=np.float64)[:, :2] - np.asarray(center)[:2]
+    azimuths = np.unwrap(np.arctan2(offsets[:, 1], offsets[:, 0]))
+    stretches = np.hypot(offsets[:, 0], offsets[:, 1]) / throat_radius
+    if np.all(np.abs(stretches - 1.0) <= _ROUND_THROAT_TOLERANCE):
+        stretches = np.ones(len(stretches))
+    return azimuths, stretches
+
+
+def _closed_cap_directions(
+    ring: np.ndarray, center: np.ndarray, throat_radius: float
+) -> list[tuple[float, float]]:
+    """Evenly spaced directions inside a closed cap, following the throat's outline."""
+
+    azimuths, stretches = _throat_outline(ring, center, throat_radius)
+    around = [math.tau * step / _CAP_CONSTRAINT_AZIMUTHS for step in range(_CAP_CONSTRAINT_AZIMUTHS)]
+    return [
+        (azimuth, float(np.interp(azimuth, azimuths, stretches, period=math.tau)))
+        for azimuth in around
+    ]
+
+
 def _open_cap_directions(
     ring: np.ndarray, center: np.ndarray, throat_radius: float
 ) -> tuple[tuple[float, float], list[tuple[float, float]], tuple[float, float]]:
@@ -108,11 +134,7 @@ def _open_cap_directions(
     own outline, so on a throat that is not round they stay within it.
     """
 
-    offsets = np.asarray(ring, dtype=np.float64)[:, :2] - np.asarray(center)[:2]
-    azimuths = np.unwrap(np.arctan2(offsets[:, 1], offsets[:, 0]))
-    stretches = np.hypot(offsets[:, 0], offsets[:, 1]) / throat_radius
-    if np.all(np.abs(stretches - 1.0) <= _ROUND_THROAT_TOLERANCE):
-        stretches = np.ones(len(stretches))
+    azimuths, stretches = _throat_outline(ring, center, throat_radius)
     first, last = float(azimuths[0]), float(azimuths[-1])
     if last < first:  # np.interp wants rising azimuths
         rising, along = azimuths[::-1], stretches[::-1]
@@ -195,6 +217,7 @@ def _occ_rounded_cap_on_wall_rim(
     wall_dimtags: list[tuple[int, int]],
     geometry: PointGridHornGeometry,
     *,
+    ring: np.ndarray,
     center: np.ndarray,
     throat_radius: float,
     cap_height: float,
@@ -207,9 +230,10 @@ def _occ_rounded_cap_on_wall_rim(
     watertight: both surfaces mesh the same curve once, so the seam cannot
     accumulate two mismatched node rings. A rim authored independently (an
     exact sphere carve, or a re-built BSpline) meshes its own nodes and leaves
-    a free-edge crack around the throat. Interior on-sphere constraint points
-    pin the filling to the analytic source sphere; the rim itself follows the
-    wall edge, which chords the exact throat circle at grid resolution.
+    a free-edge crack around the throat. Interior constraint points pin the
+    filling to the analytic source sphere; on a throat that is not round they
+    follow the outline of ``ring``, the throat's points. The rim itself follows
+    the wall edge, which chords the exact throat at grid resolution.
     """
 
     if throat_radius <= 1.0e-9 or cap_height <= 1.0e-12:
@@ -237,10 +261,7 @@ def _occ_rounded_cap_on_wall_rim(
         int(gmsh.model.occ.addPoint(*point))
         for point in _cap_constraint_points(
             sphere_center, radius=radius, throat_radius=throat_radius, sign=sign,
-            directions=[
-                (math.tau * step / _CAP_CONSTRAINT_AZIMUTHS, 1.0)
-                for step in range(_CAP_CONSTRAINT_AZIMUTHS)
-            ],
+            directions=_closed_cap_directions(ring, sphere_center, throat_radius),
         )
     )
 
@@ -404,6 +425,7 @@ def _add_occ_source_cap_surfaces(
         return _occ_rounded_cap_on_wall_rim(
             wall_dimtags,
             geometry,
+            ring=ring,
             center=center,
             throat_radius=throat_radius,
             cap_height=cap_height,
@@ -612,6 +634,7 @@ def _add_source_surfaces(
         return _occ_rounded_cap_on_wall_rim(
             wall_dimtags,
             geometry,
+            ring=ring,
             center=center,
             throat_radius=throat_radius,
             cap_height=cap_height,

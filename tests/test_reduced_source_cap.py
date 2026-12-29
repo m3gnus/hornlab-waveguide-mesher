@@ -1,4 +1,4 @@
-"""The domed source cap of a half or quarter model lies on the source sphere."""
+"""The domed source cap of a full, half or quarter model lies on the source sphere."""
 
 import math
 
@@ -6,7 +6,9 @@ import meshio
 import numpy as np
 import pytest
 
-from hornlab_mesher.builders.point_grid_sources import _open_cap_constraint_points
+from hornlab_mesher.builders.point_grid_sources import (
+    _closed_cap_directions, _open_cap_constraint_points,
+)
 from hornlab_mesher.config_builder import build_from_config
 from hornlab_mesher.tags import PhysicalGroup
 
@@ -78,11 +80,11 @@ def test_a_reduced_cap_follows_the_sphere_like_the_full_one(builder, curv, quadr
     assert _cap_distance_to_sphere(path, curv) < (0.15 if builder == "faceted" else 0.1)
 
 
-@pytest.mark.parametrize("quadrants", ["12", "14", "1"])
+@pytest.mark.parametrize("quadrants", ["1234", "12", "14", "1"])
 @pytest.mark.parametrize("builder,ovality", [
     ("bare", 0.5), ("freestanding", 0.5), ("enclosure", 0.5), ("faceted", 0.42),
 ])
-def test_a_reduced_cap_on_an_oval_throat_does_not_fold(builder, ovality, quadrants, tmp_path):
+def test_a_cap_on_an_oval_throat_does_not_fold(builder, ovality, quadrants, tmp_path):
     """The throat is about three times as wide as it is high."""
     path = tmp_path / "horn.msh"
     build_from_config(_config(builder, 1, quadrants, r0=f"{R0}*(1+{ovality}*cos(2*p))"), path)
@@ -114,3 +116,21 @@ def test_points_inside_a_cap_do_not_depend_on_the_rings_direction(sweep, ovality
             backward[start:start + half][::-1], forward[start:start + half], atol=1e-12
         )
     assert (forward[:, 1] > 0).all()
+
+
+def test_a_full_cap_follows_the_throats_outline_and_a_round_one_keeps_its_points():
+    angles = np.linspace(0.0, math.tau, 48, endpoint=False)
+    steps = [math.tau * step / 12 for step in range(12)]
+
+    def directions(radii):
+        ring = np.column_stack([radii * np.cos(angles), radii * np.sin(angles), 0 * angles])
+        return _closed_cap_directions(ring, np.zeros(3), R0)
+
+    # Exactly: saved designs with a round throat rebuild identically.
+    assert directions(np.full(48, R0)) == [(azimuth, 1.0) for azimuth in steps]
+    # Not symmetric, and widest where the ring starts and ends.
+    radii = R0 * (1 + 0.2 * np.cos(angles) + 0.1 * np.sin(3 * angles))
+    np.testing.assert_allclose(
+        directions(radii),
+        [(a, 1 + 0.2 * math.cos(a) + 0.1 * math.sin(3 * a)) for a in steps], atol=1e-12,
+    )
