@@ -73,8 +73,7 @@ import mode and for full, half and quarter models. ATH V2026-09a instead keeps a
 sphere inside an oval rim, which leaves a fold at the rim that sharpens as the mesh
 gets finer; this is a deliberate difference (about 1 mm at a radius varying by 30 %).
 The same rule builds native designs, including free-standing ones with
-`mesh.topology = "legacy"`. The preview of a native free-standing design still draws
-a round cap.
+`mesh.topology = "legacy"`. The preview of a native design still draws a round cap.
 
 Saved v3 designs keep the older, narrower rule. With independent axial scaling, explicit extension counts, or active R-OSSE
 rotation, automatic source curvature uses the mean angle of the first

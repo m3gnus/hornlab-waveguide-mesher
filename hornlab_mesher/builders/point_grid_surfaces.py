@@ -204,6 +204,7 @@ class _GeoSurfaceBuilder:
     def __init__(self) -> None:
         self.gmsh = require_gmsh()
         self.geo = self.gmsh.model.geo
+        self.has_outline_cap = False
         self.points: dict[tuple[str, int, int], int] = {}
         self.line_cache: dict[tuple[int, int], int] = {}
         self.spline_cache: dict[tuple[int, ...], int] = {}

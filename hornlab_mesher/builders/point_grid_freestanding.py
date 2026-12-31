@@ -664,7 +664,9 @@ def _build_wg_freestanding_point_grid(
             "rear_cap": rear_tags,
         },
         symmetry_snap_axes=() if geometry.closed else tuple(geometry.symmetry_planes),
-        symmetry_snap_tol_mm=1.0,
+        # An outline cap has nodes within 1 mm of the pole and, on a fine mesh, of the
+        # throat's corners; the wide snap would pull them across onto the plane.
+        symmetry_snap_tol_mm=1.0e-6 if builder.has_outline_cap else 1.0,
         mesh_algorithm=MESH_ALGORITHM_AUTOMATIC,
         metadata={
             "outerWallClearance": _wall_clearance_metadata(geometry, outer_points),

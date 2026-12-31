@@ -64,9 +64,9 @@ def _geo_radial_source_curves(
 
 _CAP_CONSTRAINT_RING_FRACTIONS = (1.0 / 3.0, 2.0 / 3.0)
 _CAP_CONSTRAINT_AZIMUTHS = 12
-# Where the sectors of a cap on a throat that is not round are split. The nodes on
-# the borders then stay clear of the pole at ordinary mesh sizes: a node within the
-# 1 mm symmetry snap of the pole would be pulled onto the axis beside it.
+# Where the sectors of a cap on a throat that is not round are split. Further out the
+# ridges between them grow; further in, the least number of segments a curve gets
+# packs the middle with small triangles.
 _CAP_SPLIT_FRACTION = 0.65
 # Relative; far above rounding, far below any throat authored out of round.
 _ROUND_THROAT_TOLERANCE = 1.0e-9
@@ -330,6 +330,7 @@ def _add_geo_outline_cap_surfaces(
         arc = int(builder.geo.addSpline([split[i] for i in span]))
         surfaces.append(builder.surface([rim, outer[last], -arc, -outer[first]]))
         surfaces.append(builder.surface([arc, inner[last], -inner[first]]))
+    builder.has_outline_cap = True
     return surfaces
 
 

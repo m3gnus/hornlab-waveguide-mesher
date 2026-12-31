@@ -8,6 +8,7 @@ import meshio
 import numpy as np
 import pytest
 
+from hornlab_mesher.builders import point_grid_freestanding
 from hornlab_mesher.builders.point_grid_sources import (
     _add_geo_outline_cap_surfaces, _closed_cap_directions, _open_cap_constraint_points,
 )
@@ -236,3 +237,31 @@ def test_a_round_throat_keeps_the_sphere_patches(closed):
         assert len(outline_cap(R0 * (1 + 0.3 * np.cos(2 * angles)))) == (16 if closed else 4)
     finally:
         gmsh.finalize()
+
+
+def test_the_symmetry_snap_leaves_a_small_oval_cap_alone(tmp_path):
+    """Its first node beside the pole is under 1 mm away; snapped, triangles stood on edge."""
+    path = tmp_path / "horn.msh"
+    build_from_config(
+        _config("legacy-freestanding", 1, "12", r0="8*(1+0.3*cos(2*p))"), path)
+    assert _steepest_slope_deg(*_cap_triangles(path)) < 30
+
+
+@pytest.mark.parametrize("shape,ovality,snap_mm", [(1, 0.3, 1.0e-6), (0, 0.3, 1.0), (1, 0.0, 1.0)])
+def test_only_a_cap_along_the_outline_narrows_the_symmetry_snap(
+    shape, ovality, snap_mm, monkeypatch, tmp_path
+):
+    """Flat sources and round throats rebuild saved designs identically."""
+    build = point_grid_freestanding._build_wg_freestanding_point_grid
+    snaps = []
+
+    def record(*args):
+        built = build(*args)
+        snaps.append(built.symmetry_snap_tol_mm)
+        return built
+
+    monkeypatch.setattr(point_grid_freestanding, "_build_wg_freestanding_point_grid", record)
+    config = _config("legacy-freestanding", 1, "12", r0=f"{R0}*(1+{ovality}*cos(2*p))")
+    config["source"]["source_shape"] = shape
+    build_from_config(config, tmp_path / "horn.msh")
+    assert snaps and set(snaps) == {snap_mm}
