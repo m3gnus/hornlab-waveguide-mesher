@@ -64,8 +64,10 @@ def _geo_radial_source_curves(
 
 _CAP_CONSTRAINT_RING_FRACTIONS = (1.0 / 3.0, 2.0 / 3.0)
 _CAP_CONSTRAINT_AZIMUTHS = 12
-# Along a border from the pole to the rim, where the curve alone sets the shape.
-_CAP_BORDER_FRACTIONS = tuple(step / 6.0 for step in range(1, 6))
+# Where the sectors of a cap on a throat that is not round are split. The nodes on
+# the borders then stay clear of the pole at ordinary mesh sizes: a node within the
+# 1 mm symmetry snap of the pole would be pulled onto the axis beside it.
+_CAP_SPLIT_FRACTION = 0.65
 # Relative; far above rounding, far below any throat authored out of round.
 _ROUND_THROAT_TOLERANCE = 1.0e-9
 
@@ -286,7 +288,8 @@ def _add_geo_outline_cap_surfaces(
     """Domed cap on a throat that is not round; empty when the throat is round.
 
     A sphere patch cannot end on such a rim without a crease, so each wall span
-    gets a sector between two borders that follow the throat's outline.
+    gets a sector that follows the throat's outline. A ring splits the sectors:
+    filled from pole to rim in one piece, neighbours bulge and meet in a ridge.
     """
 
     azimuths, stretches = _throat_outline(ring, center, throat_radius)
@@ -301,26 +304,33 @@ def _add_geo_outline_cap_surfaces(
     sphere_center = np.array(center, dtype=np.float64)
     sphere_center[2] += sign * (cap_height - radius)
     pole_tag = builder.add_point(pole, mesh_size=mesh_size)
-    borders = {}
-    for i in sorted({index for span in spans for index in (span[0], span[-1])}):
-        between = _cap_constraint_points(
+
+    def on_dome(i: int, fraction: float) -> int:
+        point, = _cap_constraint_points(
             sphere_center, radius=radius, throat_radius=throat_radius, sign=sign,
-            directions=[(float(azimuths[i]), float(stretches[i]))],
-            fractions=_CAP_BORDER_FRACTIONS,
+            directions=[(float(azimuths[i]), float(stretches[i]))], fractions=(fraction,),
         )
-        borders[i] = int(builder.geo.addSpline([
-            builder.point("inner", i, 0),
-            *(builder.add_point(point, mesh_size=mesh_size) for point in reversed(between)),
-            pole_tag,
-        ]))
-    return [
-        builder.surface([
-            builder.spline([("inner", i, 0) for i in span]),
-            borders[span[-1]],
-            -borders[span[0]],
-        ])
-        for span in spans
-    ]
+        return builder.add_point(point, mesh_size=mesh_size)
+
+    def border(i: int, start: tuple[float, int], end: tuple[float, int]) -> int:
+        step = (end[0] - start[0]) / 3.0
+        between = [on_dome(i, start[0] + step * number) for number in (1, 2)]
+        return int(builder.geo.addSpline([start[1], *between, end[1]]))
+
+    split = [on_dome(i, _CAP_SPLIT_FRACTION) for i in range(len(ring))]
+    outer, inner = {}, {}
+    for i in sorted({index for span in spans for index in (span[0], span[-1])}):
+        middle = (_CAP_SPLIT_FRACTION, split[i])
+        outer[i] = border(i, (1.0, builder.point("inner", i, 0)), middle)
+        inner[i] = border(i, middle, (0.0, pole_tag))
+    surfaces = []
+    for span in spans:
+        first, last = span[0], span[-1]
+        rim = builder.spline([("inner", i, 0) for i in span])
+        arc = int(builder.geo.addSpline([split[i] for i in span]))
+        surfaces.append(builder.surface([rim, outer[last], -arc, -outer[first]]))
+        surfaces.append(builder.surface([arc, inner[last], -inner[first]]))
+    return surfaces
 
 
 def _add_geo_source_cap_surfaces(
