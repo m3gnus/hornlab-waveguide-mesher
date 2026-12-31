@@ -86,7 +86,7 @@ def append_lip(body, radius, segments, *, profile_zero=None, body_normals=None):
 
 def rear_rings(grid, normals, shape, wall, front_offset=40, step=25, *, profile_zero_z=None, closed=False):
     """Throat, selected offset rings and (for Opus) unoffset front ring."""
-    z = grid[0, :, 2] if profile_zero_z is None else profile_zero_z
+    z = grid[0, :, 2] if profile_zero_z is None else np.asarray(profile_zero_z, dtype=np.float64)
     if shape == 3:
         candidates = np.flatnonzero(z[:-1] <= z[-1] - front_offset)
         if not len(candidates):
