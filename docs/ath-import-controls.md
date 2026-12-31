@@ -68,6 +68,11 @@ invalid cap. Known remainders: ATH uses the radius of the first profile when the
 throat is not round (.31 mm in the case measured), and `Mesh.ZMapPoints` puts
 the second row elsewhere (.05 mm).
 
+On a throat that is not round the domed cap follows the throat's outline, in every
+mode and for full, half and quarter models. ATH V2026-09a instead keeps a round
+sphere inside an oval rim, which leaves a fold at the rim that sharpens as the mesh
+gets finer; this is a deliberate difference (about 1 mm at a radius varying by 30 %).
+
 Saved v3 designs keep the older, narrower rule. With independent axial scaling, explicit extension counts, or active R-OSSE
 rotation, automatic source curvature uses the mean angle of the first
 authored wall chords after transformation. Density and preview LOD must not

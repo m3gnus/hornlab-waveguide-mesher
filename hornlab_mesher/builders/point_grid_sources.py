@@ -64,6 +64,8 @@ def _geo_radial_source_curves(
 
 _CAP_CONSTRAINT_RING_FRACTIONS = (1.0 / 3.0, 2.0 / 3.0)
 _CAP_CONSTRAINT_AZIMUTHS = 12
+# Along a border from the pole to the rim, where the curve alone sets the shape.
+_CAP_BORDER_FRACTIONS = tuple(step / 6.0 for step in range(1, 6))
 # Relative; far above rounding, far below any throat authored out of round.
 _ROUND_THROAT_TOLERANCE = 1.0e-9
 
@@ -75,6 +77,7 @@ def _cap_constraint_points(
     throat_radius: float,
     sign: float,
     directions: list[tuple[float, float]],
+    fractions: tuple[float, ...] = _CAP_CONSTRAINT_RING_FRACTIONS,
 ) -> list[tuple[float, float, float]]:
     """Points on the source cap, on rings between the pole and the rim.
 
@@ -84,7 +87,7 @@ def _cap_constraint_points(
 
     rim_angle = math.asin(max(-1.0, min(1.0, throat_radius / radius)))
     points = []
-    for fraction in _CAP_CONSTRAINT_RING_FRACTIONS:
+    for fraction in fractions:
         polar = rim_angle * fraction
         ring_radius = radius * math.sin(polar)
         ring_z = float(sphere_center[2]) + sign * radius * math.cos(polar)
@@ -270,6 +273,56 @@ def _occ_rounded_cap_on_wall_rim(
     return [(2, surf)]
 
 
+def _add_geo_outline_cap_surfaces(
+    builder: _GeoSurfaceBuilder,
+    ring: np.ndarray,
+    center: np.ndarray,
+    geometry: PointGridHornGeometry,
+    *,
+    throat_radius: float,
+    cap_height: float,
+    mesh_size: float,
+) -> list[tuple[int, int]]:
+    """Domed cap on a throat that is not round; empty when the throat is round.
+
+    A sphere patch cannot end on such a rim without a crease, so each wall span
+    gets a sector between two borders that follow the throat's outline.
+    """
+
+    azimuths, stretches = _throat_outline(ring, center, throat_radius)
+    spans = _spline_span_phi_groups(len(ring), closed=geometry.closed)
+    if np.all(stretches == 1.0) or len(spans) < 2:
+        return []
+
+    radius = max(_source_cap_radius(throat_radius, geometry), throat_radius * 1.001)
+    sign = -1.0 if int(geometry.source_curv) == -1 else 1.0
+    pole = np.array(center, dtype=np.float64)
+    pole[2] += sign * cap_height
+    sphere_center = np.array(center, dtype=np.float64)
+    sphere_center[2] += sign * (cap_height - radius)
+    pole_tag = builder.add_point(pole, mesh_size=mesh_size)
+    borders = {}
+    for i in sorted({index for span in spans for index in (span[0], span[-1])}):
+        between = _cap_constraint_points(
+            sphere_center, radius=radius, throat_radius=throat_radius, sign=sign,
+            directions=[(float(azimuths[i]), float(stretches[i]))],
+            fractions=_CAP_BORDER_FRACTIONS,
+        )
+        borders[i] = int(builder.geo.addSpline([
+            builder.point("inner", i, 0),
+            *(builder.add_point(point, mesh_size=mesh_size) for point in reversed(between)),
+            pole_tag,
+        ]))
+    return [
+        builder.surface([
+            builder.spline([("inner", i, 0) for i in span]),
+            borders[span[-1]],
+            -borders[span[0]],
+        ])
+        for span in spans
+    ]
+
+
 def _add_geo_source_cap_surfaces(
     builder: _GeoSurfaceBuilder,
     inner_points: np.ndarray,
@@ -284,6 +337,15 @@ def _add_geo_source_cap_surfaces(
     center[2] = float(np.mean(ring[:, 2]))
     throat_radius = _throat_radius(inner_points, closed=geometry.closed)
     cap_height = _source_cap_height(throat_radius, geometry) if shape == SOURCE_SHAPE_ROUNDED_CAP else 0.0
+
+    if cap_height > 1.0e-12 and throat_radius > 1.0e-9:
+        axis = center if geometry.closed else np.array([0.0, 0.0, center[2]])
+        outline_cap = _add_geo_outline_cap_surfaces(
+            builder, ring, axis, geometry,
+            throat_radius=throat_radius, cap_height=cap_height, mesh_size=mesh_size,
+        )
+        if outline_cap:
+            return outline_cap
 
     if geometry.closed:
         pole = np.array(center, dtype=np.float64)

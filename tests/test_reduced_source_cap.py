@@ -10,6 +10,7 @@ from hornlab_mesher.builders.point_grid_sources import (
     _closed_cap_directions, _open_cap_constraint_points,
 )
 from hornlab_mesher.config_builder import build_from_config
+from hornlab_mesher.config_parser import parse_text_config
 from hornlab_mesher.tags import PhysicalGroup
 
 R0 = 12.7
@@ -107,6 +108,40 @@ def test_a_full_cap_on_an_oval_throat_has_no_crease(builder, tmp_path):
     path = tmp_path / "horn.msh"
     build_from_config(_config(builder, 1, "1234", r0=f"{R0}*(1+0.3*cos(2*p))"), path)
     assert _steepest_slope_deg(*_cap_triangles(path)) < 25
+
+
+def _imported_config(feature, quadrants, ovality):
+    """An ATH import whose cap is built with gmsh's own kernel."""
+    if feature == "opus-rear":
+        profile = ("R-OSSE = {\nR = 140\nr = 0.4\nb = 0.2\nm = 0.85\ntmax = 1\n"
+                   f"r0 = {R0}*(1+{ovality}*cos(2*p))\na0 = 15.5\na = 45\nk = 1.5\nq = 3.4\n}}\n"
+                   "Mesh.RearShape = 3\n")
+    else:
+        profile = (f"OSSE = {{\nL = 100\nr0 = {R0}\na0 = 15.5\na = 45\nk = 1.5\ns = 0.9\nn = 4\nq = 0.99\n}}\n"
+                   "Mesh.Roundover = {\nRadius = 10\nSegments = 5\n}\n")
+    config = parse_text_config(
+        profile + "Mesh.AngularSegments = 32\nMesh.LengthSegments = 20\nMesh.ThroatResolution = 3\n"
+        f"Mesh.MouthResolution = 30\nABEC.SimType = 2\nMesh.Quadrants = {quadrants}\n"
+        f"Source.Shape = 1\nSource.Radius = {SPHERE_RADIUS}\n")
+    # An import reads only the leading number of an OSSE throat radius, as ATH does.
+    config["profile"]["r0"] = f"{R0}*(1+{ovality}*cos(2*p))"
+    return config
+
+
+@pytest.mark.parametrize("quadrants", ["1234", "12", "14", "1"])
+@pytest.mark.parametrize("feature", ["opus-rear", "roundover"])
+def test_an_imported_cap_on_an_oval_throat_has_no_crease(feature, quadrants, tmp_path):
+    """Creased, the dome reached 37 to 67 degrees and dipped 0.5 to 1.5 mm behind the throat."""
+    path = tmp_path / "horn.msh"
+    build_from_config(_imported_config(feature, quadrants, 0.3), path)
+    points, cap = _cap_triangles(path)
+    points = points * (1000.0 if np.ptp(points, axis=0).max() < 5 else 1.0)
+    assert _steepest_slope_deg(points, cap) < 30
+    heights = points[cap.ravel(), 2]
+    rim_z = heights[np.argmax(np.hypot(*points[cap.ravel(), :2].T))]
+    assert heights.min() > rim_z - 0.01
+    assert heights.max() - rim_z == pytest.approx(
+        SPHERE_RADIUS - math.sqrt(SPHERE_RADIUS**2 - R0**2), abs=0.1)
 
 
 @pytest.mark.parametrize("sweep", [math.pi / 2, math.pi])
